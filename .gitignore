@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Rust ビルド成果物（bin/kabuview-rs と kabuview/_native/libmvcore.so はコミットする）
+target/
+
+# 日本語 README は公開しない
+README.ja.md
+
+# エディタ・OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
