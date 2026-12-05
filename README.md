@@ -6,6 +6,8 @@ It covers the indicators used in US growth-stock trading (O'Neil / CAN SLIM, Min
 
 ---
 
+![](images/image.png)
+
 ## Contents
 
 1. [Setup and launch](#1-setup-and-launch)
@@ -28,7 +30,7 @@ It covers the indicators used in US growth-stock trading (O'Neil / CAN SLIM, Min
 Requirements: Linux x86_64 (glibc 2.28+), X11 or Wayland, OpenGL, and Python 3.11+.
 
 ```bash
-sudo apt install python3-venv          # Ubuntu / Debian
+sudo apt install python3-venv          
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ./run.sh            # launch (live data)
 ./run.sh --demo     # launch with synthetic data, no network needed
