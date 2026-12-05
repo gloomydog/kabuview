@@ -8,6 +8,8 @@ It covers the indicators used in US growth-stock trading (O'Neil / CAN SLIM, Min
 
 ![](images/image.png)
 
+![](images/image2.png)
+
 ## Contents
 
 1. [Setup and launch](#1-setup-and-launch)
