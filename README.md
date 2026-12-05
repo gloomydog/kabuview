@@ -381,6 +381,10 @@ Runs on the latest day of the breadth universe.
 - **Actions:** click a column header to sort, click a row to open the chart. "+ Watchlist" adds the results to the current list or to a new one.
 
 ### Groups (industry / sector RS)
+- **Perf** (default view, DeepVue style):
+  - Pick a period: 1D / 1W / 1M / 3M / 6M / YTD / 1Y. YTD is measured from the last close of the previous year.
+  - Each group's return is the median return of its stocks; groups are sorted best to worst, with bars centered on zero (blue = up, pink = down).
+  - Click a group to list its members, sorted by their return over the same period.
 - **Table:** RS Ratings across the universe, grouped by industry (or sector) and ranked by the median.
   - N = member count; only groups with 3 or more members are shown.
   - Δ1w / Δ4w = change in the median over 1 and 4 weeks.
@@ -395,6 +399,14 @@ Runs on the latest day of the breadth universe.
   - Five-week tails are drawn. Click a point to list that group's members.
 - **Background:** O'Neil found that most leading stocks come from leading groups. Follow where money is rotating, then look for the strongest stocks in the strongest groups.
 - Industry and sector data come from NASDAQ's stock screener, which covers all US-listed stocks.
+
+### Themes (ETF-based)
+- Select **Themes** next to Industries / Sectors. About 50 themes (Cybersecurity, Quantum, Gold Miners, Uranium, Bitcoin Miners, S&P sectors, …), each mapped to a representative ETF (CIBR, QTUM, GDX, URA, WGMI, XLK, …).
+- **Return** = the ETF's own return for the chosen period, so it matches what you could actually buy.
+- **Members** = the ETF's top 10 holdings (from Yahoo Finance, cached for 7 days). Click a theme to list them with their returns; prices for holdings outside the Breadth universe (NYSE, Canadian listings, …) are fetched when you open the theme.
+- RS, >50MA% and RRG for a theme use only the holdings that are in the Breadth universe.
+- The first load downloads every ETF (about 30 seconds); "Reload" refreshes prices and holdings.
+- **Edit the list** in `~/.config/kabuview/themes.json` (written with the defaults on first use). Each entry is `{"name": "...", "etf": "..."}`; add `"members": ["AAA", "BBB"]` to use your own member list instead of the ETF's holdings. Press Reload after editing.
 
 ---
 
@@ -470,10 +482,12 @@ Runs on the latest day of the breadth universe.
 | `~/.config/kabuview/watchlists.json` | Watchlists |
 | `~/.config/kabuview/naaim.csv` | NAAIM values |
 | `~/.config/kabuview/universe.txt` | CUSTOM universe (one symbol per line, optional) |
+| `~/.config/kabuview/themes.json` | Themes: name → ETF (and optional member list) |
 | `~/.cache/kabuview/prices/` | Price cache |
 | `~/.cache/kabuview/raw_*.pkl` | Daily bars for the breadth universe |
 | `~/.cache/kabuview/fund/` | Earnings and fundamentals |
 | `~/.cache/kabuview/pcr.csv` | Put/Call ratio history |
+| `~/.cache/kabuview/etf_holdings.json` | ETF top holdings for Themes (7-day cache) |
 | `~/.cache/kabuview/sectors.csv`, `members_*.csv`, `sec_tickers.json`, `nfci.csv` | Industries, constituents, SEC ticker map, NFCI |
 | `~/Pictures/KabuView/` | Screenshots |
 

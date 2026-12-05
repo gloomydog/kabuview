@@ -19,6 +19,8 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KH
            "Accept": "application/json, text/plain, */*", "Accept-Language": "en-US,en;q=0.9",
            "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/"}
 MIN_MEMBERS = 3
+# 期間別リターン（DeepVue 風の Perf ビュー）。値は営業日数、YTD は前年最終営業日の終値から
+PERIODS = [("1D", 1), ("1W", 5), ("1M", 21), ("3M", 63), ("6M", 126), ("YTD", None), ("1Y", 252)]
 
 
 def load_sectors(force: bool = False) -> tuple[pd.DataFrame, str]:
@@ -78,7 +80,7 @@ def stock_table(preps: list[dict], filters: dict) -> pd.DataFrame:
         above = p["above"][50][-1] if 50 in p.get("above", {}) else np.zeros(len(cols), bool)
         mav = p["ma_valid"][50][-1] if 50 in p.get("ma_valid", {}) else np.zeros(len(cols), bool)
         scr = p["screen"]
-        frames.append((cols, sc, above, mav, scr))
+        frames.append((cols, sc, above, mav, scr, _returns(p)))
     k = min(f[1].shape[0] for f in frames)
     allsc = np.concatenate([f[1][-k:] for f in frames], axis=1)
     rt = _ratings(allsc)
@@ -91,57 +93,96 @@ def stock_table(preps: list[dict], filters: dict) -> pd.DataFrame:
                        "ma_ok": np.concatenate([f[3] for f in frames]),
                        "chg": np.concatenate([f[4]["chg"].to_numpy(float) for f in frames]),
                        "close": np.concatenate([f[4]["close"].to_numpy(float) for f in frames]),
-                       "name": np.concatenate([f[4]["name"].to_numpy(object) for f in frames])}, index=syms)
+                       "name": np.concatenate([f[4]["name"].to_numpy(object) for f in frames]),
+                       **{f"ret_{lab}": np.concatenate([f[5][lab] for f in frames]) for lab, _ in PERIODS}}, index=syms)
     df.loc[~df["ma_ok"], "above50"] = np.nan
     df = df[~df.index.duplicated()]
     return df[df["rs"].notna()]
 
 
+def _returns(p: dict) -> dict:
+    """銘柄ごとの期間リターン（%）。終値の履歴は prev_close（1行ずらした終値）+ 最新の終値から作る:
+    n 本前の終値 = prev_close[-n]"""
+    last = p["screen"]["close"].to_numpy(float)
+    pc = p["prev_close"]
+    nrow = pc.shape[0]
+    out = {}
+    with np.errstate(invalid="ignore", divide="ignore"):
+        for lab, n in PERIODS:
+            if n is None:
+                idx = pd.DatetimeIndex(p["index"])
+                prev_year = np.flatnonzero(idx.year < idx[-1].year)
+                n = nrow - 1 - prev_year[-1] if len(prev_year) else 0   # 前年最終営業日が何本前か
+            if lab == "1D":
+                out[lab] = p["screen"]["chg"].to_numpy(float)
+            elif 0 < n < nrow:
+                base = np.asarray(pc[-n], dtype=float)
+                r = (last / base - 1) * 100
+                r[~(base > 0)] = np.nan
+                out[lab] = r
+            else:
+                out[lab] = np.full(len(last), np.nan)
+    return out
+
+
+def _f(v):
+    return None if v is None or pd.isna(v) else float(v)
+
+
+def group_stats(df: pd.DataFrame, level: str) -> pd.DataFrame:
+    """level 列でまとめた RS・Δ・>50MA%・期間リターン（いずれも構成銘柄の中央値）"""
+    g = df.groupby(level)
+    t = pd.DataFrame({"n": g.size(), "rs": g["rs"].median(), "rs_1w": g["rs_1w"].median(),
+                      "rs_4w": g["rs_4w"].median(), "above50": g["above50"].mean() * 100, "chg": g["chg"].median(),
+                      **{f"ret_{lab}": g[f"ret_{lab}"].median() for lab, _ in PERIODS}})
+    t["d1w"] = t["rs"] - t["rs_1w"]
+    t["d4w"] = t["rs"] - t["rs_4w"]
+    return t
+
+
+def rrg_points(df: pd.DataFrame, level: str, names) -> dict:
+    """RRG: x = グループの RS 中央値（強さ）、y = 1週前からの変化（勢い）。5週分の軌跡（古い → 新しい）"""
+    g = df.groupby(level)
+    med = {w: g[f"rs_w{w}"].median() for w in range(6)}
+    rrg = {}
+    for name in names:
+        pts = []
+        for w in range(4, -1, -1):
+            xv, prev = med[w].get(name), med[w + 1].get(name)
+            if xv is not None and prev is not None and np.isfinite(xv) and np.isfinite(prev):
+                pts.append([float(xv), float(xv - prev)])
+        if pts:
+            rrg[name] = pts
+    return rrg
+
+
+def member_row(sym: str, r) -> list:
+    """[銘柄, 名前, RS, 前日比, 終値, [期間リターン…]]"""
+    return [sym, str(r["name"])[:40], _f(r["rs"]), _f(r["chg"]), _f(r["close"]),
+            [None if pd.isna(r[f"ret_{lab}"]) else round(float(r[f"ret_{lab}"]), 2) for lab, _ in PERIODS]]
+
+
 def group_tables(st: pd.DataFrame, sectors: pd.DataFrame) -> dict:
     df = st.join(sectors, how="inner")
-    out = {"matched": int(len(df)), "universe": int(len(st))}
+    out = {"matched": int(len(df)), "universe": int(len(st)), "members": {}}
     for level in ("industry", "sector"):
-        g = df.groupby(level)
-        t = pd.DataFrame({"n": g.size(), "rs": g["rs"].median(), "rs_1w": g["rs_1w"].median(),
-                          "rs_4w": g["rs_4w"].median(), "above50": g["above50"].mean() * 100, "chg": g["chg"].median()})
+        t = group_stats(df, level)
         if level == "industry":
-            t["sector"] = g["sector"].agg(lambda s: s.mode().iloc[0] if len(s.mode()) else "")
+            t["sector"] = df.groupby(level)["sector"].agg(lambda s: s.mode().iloc[0] if len(s.mode()) else "")
         t = t[t["n"] >= MIN_MEMBERS].sort_values("rs", ascending=False)
-        t["d1w"] = t["rs"] - t["rs_1w"]
-        t["d4w"] = t["rs"] - t["rs_4w"]
         t["rank"] = np.arange(1, len(t) + 1)
-        # 4週前の順位（どれだけ順位を上げたか）
-        prev = t["rs_4w"].rank(ascending=False, method="min")
-        t["rank_4w"] = prev
+        t["rank_4w"] = t["rs_4w"].rank(ascending=False, method="min")   # 4週前の順位（どれだけ順位を上げたか）
         top = {name: list(sub.sort_values("rs", ascending=False).index[:3]) for name, sub in df.groupby(level)}
         rows = []
         for name, r in t.iterrows():
-            f = lambda k: None if pd.isna(r.get(k)) else float(r.get(k))
+            f = lambda k: _f(r.get(k))
             rows.append({"name": str(name), "sector": str(r.get("sector", "")) if level == "industry" else "",
                          "n": int(r["n"]), "rs": f("rs"), "d1w": f("d1w"), "d4w": f("d4w"), "above50": f("above50"),
-                         "chg": f("chg"), "rank": int(r["rank"]), "rank_4w": f("rank_4w"), "top": top.get(name, [])})
+                         "chg": f("chg"), "rank": int(r["rank"]), "rank_4w": f("rank_4w"), "top": top.get(name, []),
+                         "perf": [f(f"ret_{lab}") for lab, _ in PERIODS]})
         out[level] = rows
-    # RRG: x = グループの RS 中央値（強さ）、y = 1週前からの変化（勢い）。5週分の軌跡（古い → 新しい）
-    for level in ("industry", "sector"):
-        g = df.groupby(level)
-        med = {w: g[f"rs_w{w}"].median() for w in range(6)}
-        rrg = {}
-        for name in [r["name"] for r in out[level]]:
-            pts = []
-            for w in range(4, -1, -1):
-                xv, prev = med[w].get(name), med[w + 1].get(name)
-                if xv is not None and prev is not None and np.isfinite(xv) and np.isfinite(prev):
-                    pts.append([float(xv), float(xv - prev)])
-            if pts:
-                rrg[name] = pts
-        out[f"rrg_{level}"] = rrg
-    members = {}
-    for level in ("industry", "sector"):
+        out[f"rrg_{level}"] = rrg_points(df, level, [r["name"] for r in rows])
         for name, sub in df.groupby(level):
-            sub = sub.sort_values("rs", ascending=False)
-            members[f"{level}:{name}"] = [[s, str(r["name"])[:40], float(r["rs"]),
-                                           None if pd.isna(r["chg"]) else float(r["chg"]),
-                                           None if pd.isna(r["close"]) else float(r["close"])]
-                                          for s, r in sub.iterrows()]
-    out["members"] = members
+            out["members"][f"{level}:{name}"] = [member_row(s, r) for s, r in sub.sort_values("rs", ascending=False).iterrows()]
+    out["periods"] = [lab for lab, _ in PERIODS]
     return out

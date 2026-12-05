@@ -654,38 +654,53 @@ pub fn screener(app: &mut App, ui: &mut egui::Ui) {
 
 // ---------------------------------------------------------------- 業種別 RS
 pub fn groups(app: &mut App, ui: &mut egui::Ui) {
-    if app.groups.is_null() {
+    let theme = app.group_level == "theme";
+    if theme && app.themes.is_null() {
+        app.themes = Arc::new(json!({"loading": true}));
+        app.send(json!({"cmd": "themes"}), Req::Themes);
+    } else if !theme && app.groups.is_null() {
         app.groups = Arc::new(json!({"loading": true}));
         app.send(json!({"cmd": "groups"}), Req::Groups);
     }
     // 業種・セクターの全銘柄リストを含むので大きい。毎フレームの deep copy を避けて Arc を共有する
-    let g_arc = app.groups.clone();
+    let g_arc = if theme { app.themes.clone() } else { app.groups.clone() };
     let g: &Value = &g_arc;
     ui.horizontal(|ui| {
-        for (k, n) in [("industry", "Industries"), ("sector", "Sectors")] {
+        for (k, n) in [("theme", "Themes"), ("industry", "Industries"), ("sector", "Sectors")] {
             if ui.selectable_label(app.group_level == k, n).clicked() {
                 app.group_level = k.into();
                 app.group_sel = None;
             }
         }
         ui.separator();
-        for (k, n) in [("table", "Table"), ("rrg", "RRG")] {
+        for (k, n) in [("perf", "Perf"), ("table", "Table"), ("rrg", "RRG")] {
             if ui.selectable_label(app.group_view == k, n).clicked() {
                 app.group_view = k.into();
             }
         }
-        if ui.button("Reload").on_hover_text("Recompute (and re-download the sector list)").clicked() {
-            app.groups = Arc::new(json!({"loading": true}));
-            app.send(json!({"cmd": "groups", "force": true}), Req::Groups);
+        if ui.button("Reload").on_hover_text("Recompute (and re-download the sector list / ETF holdings)").clicked() {
+            if theme {
+                app.themes = Arc::new(json!({"loading": true}));
+                app.theme_members.clear();
+                app.send(json!({"cmd": "themes", "force": true}), Req::Themes);
+            } else {
+                app.groups = Arc::new(json!({"loading": true}));
+                app.send(json!({"cmd": "groups", "force": true}), Req::Groups);
+            }
         }
     });
     if g.get("loading").is_some() {
-        ui.label(RichText::new("Loading…").color(MUTED));
+        ui.label(RichText::new(if theme { "Loading ETF prices and holdings… (first time ~30 s)" } else { "Loading…" }).color(MUTED));
         return;
     }
     ui.label(RichText::new(g["info"].as_str().unwrap_or("")).color(MUTED).small());
-    ui.label(RichText::new("RS = median RS Rating of the group's stocks · Δ = change vs 1 / 4 weeks ago · rank 4w = rank 4 weeks ago").color(MUTED).small());
     let lvl = app.group_level.clone();
+    if app.group_view == "perf" {
+        perf(app, ui, g, &lvl);
+        group_members(app, ui, g);
+        return;
+    }
+    ui.label(RichText::new("RS = median RS Rating of the group's stocks · Δ = change vs 1 / 4 weeks ago · rank 4w = rank 4 weeks ago").color(MUTED).small());
     if app.group_view == "rrg" {
         rrg(app, ui, g, &lvl);
         group_members(app, ui, g);
@@ -749,10 +764,24 @@ pub fn groups(app: &mut App, ui: &mut egui::Ui) {
 
 fn group_members(app: &mut App, ui: &mut egui::Ui, g: &Value) {
     if let Some(key) = app.group_sel.clone() {
-        let mem: &[Value] = g["members"][&key].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+        let mut filled = None;
+        if let Some(name) = key.strip_prefix("theme:") {
+            match app.theme_members.get(&key) {
+                Some(Some(v)) => filled = Some(v.clone()),
+                Some(None) => {}
+                None => {
+                    app.theme_members.insert(key.clone(), None);
+                    app.send(json!({"cmd": "theme_members", "theme": name}), Req::ThemeMembers(key.clone()));
+                }
+            }
+        }
+        let mem: &[Value] = filled.as_ref().unwrap_or(&g["members"][&key]).as_array().map(|a| a.as_slice()).unwrap_or(&[]);
         ui.separator();
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} — {} stocks", key.split_once(':').map(|x| x.1).unwrap_or(""), mem.len())).strong());
+            if matches!(app.theme_members.get(&key), Some(None)) {
+                ui.label(RichText::new("loading prices…").color(MUTED).small());
+            }
             if ui.button("+ Watchlist (new list)").clicked() {
                 let syms: Vec<String> = mem.iter().filter_map(|m| m[0].as_str().map(String::from)).collect();
                 let name = key.split_once(':').map(|x| x.1).unwrap_or("Group").to_string();
@@ -762,22 +791,32 @@ fn group_members(app: &mut App, ui: &mut egui::Ui, g: &Value) {
             }
         });
         let mut open = None;
+        // Perf ビューでは選んだ期間のリターンで並べて表示
+        let pi = (app.group_view == "perf").then_some(app.group_period);
+        let plab = pi.and_then(|i| g["periods"][i].as_str()).unwrap_or("Chg").to_string();
+        let ret = |m: &Value| match pi { Some(i) => m[5][i].as_f64(), None => m[3].as_f64() };
+        let mut sorted: Vec<&Value> = mem.iter().collect();
+        if pi.is_some() {
+            sorted.sort_by(|a, b| ret(b).unwrap_or(f64::NEG_INFINITY).partial_cmp(&ret(a).unwrap_or(f64::NEG_INFINITY)).unwrap_or(std::cmp::Ordering::Equal));
+        }
         egui::ScrollArea::vertical().id_salt("grpm").show(ui, |ui| {
             egui::Grid::new("grpmt").num_columns(5).striped(true).spacing([8.0, 2.0]).show(ui, |ui| {
-                for h in ["Symbol", "Name", "RS", "Close", "Chg%"] {
+                for h in ["Symbol", "Name", "RS", "Close", &format!("{plab}%")] {
                     ui.label(RichText::new(h).color(MUTED).small());
                 }
                 ui.end_row();
-                for m in mem {
+                for m in sorted.iter().copied() {
                     let sym = m[0].as_str().unwrap_or("").to_string();
                     if ui.selectable_label(app.active_cfg().symbol == sym, RichText::new(&sym).strong()).clicked() {
                         open = Some(sym.clone());
                     }
                     ui.label(RichText::new(m[1].as_str().unwrap_or("")).small());
-                    let rs = m[2].as_f64().unwrap_or(f64::NAN);
-                    ui.label(RichText::new(format!("{rs:.0}")).color(if rs >= 80.0 { UP } else { TEXT }));
+                    match m[2].as_f64() {
+                        Some(rs) => ui.label(RichText::new(format!("{rs:.0}")).color(if rs >= 80.0 { UP } else { TEXT })),
+                        None => ui.label(RichText::new("–").color(MUTED)).on_hover_text("Not in the Breadth universe"),
+                    };
                     ui.label(m[4].as_f64().map(|v| format!("{v:.2}")).unwrap_or("–".into()));
-                    match m[3].as_f64() {
+                    match ret(m) {
                         Some(v) => ui.label(RichText::new(format!("{v:+.2}")).color(c(v >= 0.0))),
                         None => ui.label("–"),
                     };
@@ -786,9 +825,85 @@ fn group_members(app: &mut App, ui: &mut egui::Ui, g: &Value) {
             });
         });
         if let Some(s) = open {
-            let list: Vec<String> = mem.iter().filter_map(|m| m[0].as_str().map(String::from)).collect();
+            let list: Vec<String> = sorted.iter().filter_map(|m| m[0].as_str().map(String::from)).collect();
             app.open_from(&s, list);
         }
+    }
+}
+
+// DeepVue 風: 期間を選び、グループのリターン（構成銘柄の中央値）を高い順にゼロ中心の横棒で
+const PERF_POS: Color32 = Color32::from_rgb(94, 120, 240);
+const PERF_NEG: Color32 = Color32::from_rgb(240, 50, 150);
+
+fn perf(app: &mut App, ui: &mut egui::Ui, g: &Value, lvl: &str) {
+    let periods: Vec<String> = g["periods"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    if periods.is_empty() {
+        ui.label(RichText::new("No performance data (press Reload)").color(MUTED));
+        return;
+    }
+    app.group_period = app.group_period.min(periods.len() - 1);
+    ui.horizontal(|ui| {
+        for (i, lab) in periods.iter().enumerate() {
+            let sel = app.group_period == i;
+            let t = RichText::new(lab).strong().color(if sel { PERF_POS } else { MUTED });
+            if ui.selectable_label(sel, t).clicked() {
+                app.group_period = i;
+            }
+        }
+    });
+    let pi = app.group_period;
+    let mut rows: Vec<(&str, f64, i64, &str)> = g[lvl].as_array().map(|a| a.as_slice()).unwrap_or(&[]).iter()
+        .filter_map(|r| Some((r["name"].as_str()?, r["perf"][pi].as_f64()?, r["n"].as_i64().unwrap_or(0), r["etf"].as_str().unwrap_or(""))))
+        .collect();
+    rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let vmax = rows.iter().map(|r| r.1.abs()).fold(0.0f64, f64::max).max(1e-9);
+    let members_h = if app.group_sel.is_some() { 260.0 } else { 0.0 };
+    let row_h = 22.0;
+    let font = egui::FontId::proportional(13.0);
+    let mut clicked = None;
+    egui::ScrollArea::vertical().id_salt("grpperf").max_height((ui.available_height() - members_h - 18.0).max(120.0)).show(ui, |ui| {
+        let w = ui.available_width();
+        let name_w = (w * 0.42).max(110.0);
+        let val_w = 64.0;
+        let bar_w = (w - name_w - val_w - 12.0).max(40.0);
+        for (name, v, n, etf) in &rows {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+            let key = format!("{lvl}:{name}");
+            let sel = app.group_sel.as_deref() == Some(key.as_str());
+            let p = ui.painter_at(rect);
+            if sel || resp.hovered() {
+                p.rect_filled(rect, 3.0, Color32::from_rgba_unmultiplied(255, 255, 255, if sel { 18 } else { 9 }));
+            }
+            let cy = rect.center().y;
+            let nr = p.text(Pos2::new(rect.left() + 6.0, cy), egui::Align2::LEFT_CENTER, *name, font.clone(), TEXT);
+            if !etf.is_empty() && nr.right() + 40.0 < rect.left() + name_w {
+                p.text(Pos2::new(nr.right() + 5.0, cy + 1.0), egui::Align2::LEFT_CENTER, *etf, egui::FontId::proportional(10.0), MUTED);
+            }
+            // トラック（ゼロが中央）と棒
+            let bx = rect.left() + name_w;
+            let track = egui::Rect::from_min_max(Pos2::new(bx, cy - 6.0), Pos2::new(bx + bar_w, cy + 6.0));
+            p.rect_filled(track, 2.0, hex("#22263a"));
+            let mid = track.center().x;
+            let len = ((v.abs() / vmax) as f32 * bar_w * 0.5).max(2.0);
+            let col = if *v >= 0.0 { PERF_POS } else { PERF_NEG };
+            let bar = if *v >= 0.0 {
+                egui::Rect::from_min_max(Pos2::new(mid, track.top()), Pos2::new(mid + len, track.bottom()))
+            } else {
+                egui::Rect::from_min_max(Pos2::new(mid - len, track.top()), Pos2::new(mid, track.bottom()))
+            };
+            p.rect_filled(bar, 2.0, col);
+            p.text(Pos2::new(rect.right() - 6.0, cy), egui::Align2::RIGHT_CENTER, format!("{v:+.2}%"), font.clone(), col);
+            let tip = if etf.is_empty() { format!("{name}\n{n} stocks · median {} return", periods[pi]) }
+                      else { format!("{name}\n{etf} ETF {} return · top {n} holdings", periods[pi]) };
+            if resp.on_hover_text(tip).clicked() {
+                clicked = Some(key);
+            }
+        }
+    });
+    let how = if lvl == "theme" { "ETF return" } else { "median return of each group's stocks" };
+    ui.label(RichText::new(format!("{} results · {how}", rows.len())).color(MUTED).small());
+    if let Some(key) = clicked {
+        app.group_sel = if app.group_sel.as_deref() == Some(key.as_str()) { None } else { Some(key) };
     }
 }
 

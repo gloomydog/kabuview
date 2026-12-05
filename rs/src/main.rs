@@ -194,6 +194,8 @@ pub enum Req {
     Market,
     Screen,
     Groups,
+    Themes,
+    ThemeMembers(String),
     Config,
     Naaim,
     Members(String),
@@ -240,7 +242,11 @@ pub struct App {
     pub screen_sel: HashSet<String>,
     pub nav: Vec<String>,
     pub group_view: String,
+    pub group_period: usize,
     pub groups: Arc<Value>,
+    pub themes: Arc<Value>,
+    /// テーマ → 構成銘柄（母集団外の銘柄の価格を埋めたもの）。None = 取得中
+    pub theme_members: std::collections::HashMap<String, Option<Value>>,
     pub group_level: String,
     pub group_sel: Option<String>,
     pub group_sort: (String, bool),
@@ -292,7 +298,7 @@ impl App {
             last_quotes: Instant::now() - Duration::from_secs(3600), add_edit: String::new(), rename_edit: None, drawings_all,
             undo: HashMap::new(), redo: HashMap::new(), text_dialog: None, edit_dialog: None, market: Arc::new(Value::Null),
             last_market: Instant::now() - Duration::from_secs(3600), screen_rows: Arc::new(vec![]), screen_info: String::new(),
-            screen_sort: ("rs".into(), true), screen_sel: HashSet::new(), nav: vec![], group_view: "table".into(), groups: Arc::new(Value::Null), group_level: "industry".into(), group_sel: None, group_sort: ("rank".into(), false), settings_open: false, settings_tab: "Overlays".into(),
+            screen_sort: ("rs".into(), true), screen_sel: HashSet::new(), nav: vec![], group_view: "perf".into(), group_period: 0, groups: Arc::new(Value::Null), themes: Arc::new(Value::Null), theme_members: Default::default(), group_level: "industry".into(), group_sel: None, group_sort: ("rank".into(), false), settings_open: false, settings_tab: "Overlays".into(),
             bcfg: Value::Null, naaim: Value::Null, naaim_search: String::new(), naaim_all: false, naaim_date: String::new(),
             naaim_val: 0.0, naaim_sel: HashSet::new(), naaim_import: String::new(),
             naaim_export: format!("{}/naaim_with_indices.csv", std::env::var("HOME").unwrap_or_default()),
@@ -521,6 +527,14 @@ impl App {
                                     self.status = format!("{} {}: download failed ({})", c.symbol, c.tf, error);
                                 }
                             }
+                            Req::Themes => {
+                                self.themes = Arc::new(json!({"info": format!("Themes failed: {error}"), "theme": []}));
+                                self.set_status(format!("Error: {error}"), true);
+                            }
+                            Req::ThemeMembers(k) => {
+                                self.theme_members.remove(&k);
+                                self.set_status(format!("Error: {error}"), true);
+                            }
                             _ => self.set_status(format!("Error: {error}"), true),
                         }
                         continue;
@@ -549,6 +563,8 @@ impl App {
                         }
                         self.last_market = Instant::now() - Duration::from_secs(3600);
                         self.groups = Arc::new(Value::Null);
+                        self.themes = Arc::new(Value::Null);
+                        self.theme_members.clear();
                     }
                     _ => {}
                 },
@@ -638,6 +654,10 @@ impl App {
                 }).collect()).unwrap_or_default());
             }
             Req::Groups => self.groups = Arc::new(data),
+            Req::Themes => self.themes = Arc::new(data),
+            Req::ThemeMembers(k) => {
+                self.theme_members.insert(k, Some(data["rows"].clone()));
+            }
             Req::Naaim => {
                 if self.naaim_date.is_empty() || data.get("imported").is_some() || self.naaim.is_null() {
                     self.naaim_date = data["next"].as_str().unwrap_or("").into();

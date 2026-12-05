@@ -120,6 +120,8 @@ class Server:
         self.pool = ThreadPoolExecutor(max_workers=4)
         self.price_cache = LRU(64)          # (銘柄, 足, 時間外) → (取得時刻, DataFrame)
         self.groups_cache = None
+        self.stock_cache = None             # (key, Groups 用の銘柄表)。Themes と共有
+        self.themes_cache = None
         self.latest: dict = {}              # チャートの枠 → 最新の要求 id
         self.fund_pending: set = set()
         self.refreshing: set = set()        # 裏で最新化中の (銘柄, 足, 時間外)
@@ -215,6 +217,8 @@ class Server:
                 self.rs_cache.clear()
                 self.rs_u.clear()
                 self.groups_cache = None
+                self.stock_cache = None
+                self.themes_cache = None
                 try:
                     self.nfci = D.synthetic_nfci() if self.demo else D.fetch_nfci(self.cfg.get("fred_api_key", ""))[0]
                 except Exception as e:
@@ -459,15 +463,21 @@ class Server:
         return {"rows": rows, "info": f"{len(res)} matches out of {res.attrs.get('universe', 0)} stocks "
                                       f"({'+'.join(sel)}, data {pd.Timestamp(date):%Y-%m-%d})"}
 
+    def _stock_table(self, sel, force=False):
+        from . import groups as G
+        key = (tuple(sel), json.dumps(self.cfg.get("nh_filters", {}), sort_keys=True))
+        if self.stock_cache is None or self.stock_cache[0] != key or force:
+            filters = {**BR.DEFAULT_FILTERS, **self.cfg.get("nh_filters", {})}
+            self.stock_cache = (key, G.stock_table([self.prep[e] for e in sel], filters))
+        return key, self.stock_cache[1]
+
     def cmd_groups(self, req):
         from . import groups as G
         sel = [ex for ex in self.exchanges() if ex in self.prep]
         if not sel:
             return {"industry": [], "sector": [], "members": {}, "info": "No universe data yet (Settings -> Breadth)."}
-        key = (tuple(sel), json.dumps(self.cfg.get("nh_filters", {}), sort_keys=True))
+        key, st = self._stock_table(sel, bool(req.get("force")))
         if self.groups_cache is None or self.groups_cache[0] != key or req.get("force"):
-            filters = {**BR.DEFAULT_FILTERS, **self.cfg.get("nh_filters", {})}
-            st = G.stock_table([self.prep[e] for e in sel], filters)
             if self.demo:
                 sec, how = G.demo_sectors(st.index), "demo"
             else:
@@ -478,6 +488,46 @@ class Server:
                            f"({'+'.join(sel)}, data {pd.Timestamp(date):%Y-%m-%d}; sectors {how})")
             self.groups_cache = (key, out)
         return self.groups_cache[1]
+
+    def _daily(self, sym: str) -> pd.DataFrame:
+        return D.synthetic_prices(sym, "1D") if self.demo else D.fetch_prices(sym, "1D")
+
+    def cmd_themes(self, req):
+        """テーマ（代表 ETF）別のリターン。ETF の価格と上位保有銘柄を取りに行くので Groups とは別の要求"""
+        from . import groups as G, themes as TH
+        sel = [ex for ex in self.exchanges() if ex in self.prep]
+        force = bool(req.get("force"))
+        key = (self._stock_table(sel, force)[0] if sel else None)
+        if self.themes_cache is None or self.themes_cache[0] != key or force:
+            st = self._stock_table(sel)[1] if sel else pd.DataFrame(columns=["rs", "name", "chg", "close"])
+            themes = TH.load_themes()
+            etfs = sorted({t["etf"] for t in themes if t["etf"]})
+            status(f"Themes: loading {len(etfs)} ETFs…")
+            hold = TH.demo_holdings(themes, st.index) if self.demo else TH.holdings(etfs, force)
+            etf_ret = TH.price_returns(etfs, self._daily)
+            out = TH.theme_tables(st, themes, hold, etf_ret)
+            out["periods"] = [lab for lab, _ in G.PERIODS]
+            missing = [e for e in etfs if e not in etf_ret]
+            out["info"] = (f"{len(themes)} themes · return = ETF return · members = ETF top holdings"
+                           + (f" · no price: {', '.join(missing)}" if missing else ""))
+            status("Themes: ready")
+            self.themes_cache = (key, out)
+        return self.themes_cache[1]
+
+    def cmd_theme_members(self, req):
+        """テーマの構成銘柄のうち母集団に無いもの（NYSE・外国株など）の価格を取って埋める"""
+        out = self.cmd_themes({})
+        k = f"theme:{req.get('theme', '')}"
+        rows = out["members"].get(k, [])
+        todo = [r[0] for r in rows if r[4] is None]
+        if todo:
+            from . import themes as TH
+            got = TH.price_returns(todo, self._daily)
+            for r in rows:
+                if r[0] in got:
+                    perf, close, chg = got[r[0]]
+                    r[3], r[4], r[5] = chg, close, perf
+        return {"key": k, "rows": rows}
 
     # ------------------------------------------------------------ 設定（Python 版と共通の settings.json）
     BREADTH_KEYS = ("exchanges", "nh_filters", "nhnl_period", "breadth_years", "nhnl_streak", "nhnl_hi_thr",
