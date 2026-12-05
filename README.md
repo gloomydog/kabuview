@@ -1,8 +1,8 @@
 # KabuView
 
-A TradingView / MarketSmith-style stock charting app for Linux.
+A stock charting app for Linux.
 The UI and chart rendering are written in Rust (egui). Data fetching and indicator math run in Python, and the heavy breadth aggregation runs in a small Rust library.
-It covers the indicators used in US growth-stock trading (O'Neil / CAN SLIM, Minervini, Stockbee, etc.). It also includes market breadth indicators for judging the overall market.
+It covers the indicators used in US growth-stock trading (O'Neil / CAN SLIM, Minervini, Stockbee, etc.). It also includes market breadth indicators such as NFCI, Net New High/Low, and NAAIM for judging the overall market.
 
 ---
 
