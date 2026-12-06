@@ -9,6 +9,11 @@ target/
 # 日本語 README は公開しない
 README.ja.md
 
+# VP-MACD のレポート: 英語版 PDF と再現用コードだけ公開（日本語版・md・図の PNG は手元のみ）
+docs/vp-macd/*
+!docs/vp-macd/vp-macd_en.pdf
+!docs/vp-macd/code/
+
 # エディタ・OS
 .vscode/
 .idea/

@@ -267,9 +267,24 @@ Toggle indicators in Indicators (the settings window) → Overlays / Panes. Indi
 - **Calculation:** gains and losses are each smoothed with Wilder's RMA(n); RSI = 100 − 100 ÷ (1 + avg gain ÷ avg loss). Default 14 (same as TradingView `ta.rsi`). Lines at 70 / 50 / 30 (overbought / oversold levels are configurable).
 - **Background:** momentum. Above 70 is overbought, below 30 oversold; in strong uptrends 40–50 tends to hold on pullbacks.
 
+**VP-MACD (volume-price-adjusted MACD)**
+- **Calculation:** MACD(12, 26, 9) of an adjusted price P* instead of the close. Two formulas (Indicators → Panes):
+  - **Optimized** (default): P* = 2·Close − Open = Close + (Close − Open). This is the paper's P·(1 + σ·r) with σ taken as the bar's own range ÷ close; neither volume nor volatility is left (the range cancels: C·σ̂·r = C − O). λ = 0.82.
+  - **Paper** (Lin et al. 2026, arXiv:2604.26063, Eq. 8–10 as written): σᵢ = population STD of (High − Low) over the last σ bars ÷ Close; rᵢ = (Close − Open) ÷ (High − Low); P*ₜ = Σ Closeᵢ·Volumeᵢ·σᵢ·rᵢ ÷ Σ Volumeᵢ over the previous N bars. N and σ aren't given in the paper (default 20). Because rᵢ is signed, this P* swings around 0 instead of tracking price.
+  - Marks (long-only, as in the paper): buy ▲ when VP-MACD crosses above λ × Signal while flat; sell ▼ when it crosses below the plain Signal while long. The dashed line is λ × Signal.
+- **How the Optimized setting was chosen:** daily SPY / QQQ / DIA / IWM, next-open execution, 4 bp per side. The formula (as written, P·(1+σr), volume-weighted close, 2C−O, plain close), N, σ window, today included or not, and λ (0.60–1.00) were chosen on 2018–2022 only, using the mean Sharpe over the 4 ETFs averaged over neighbouring λ. Then checked on 2005–2017 and 2023–Feb 2026. Mean Sharpe (train / 2005–17 / 2023–26): Optimized 0.85 / 0.40 / 0.58, MACD + λ 0.86 0.63 / 0.36 / 0.57, plain MACD 0.48 / 0.38 / 0.35, paper formula (N 20, σ 20, λ 0.88) 0.16 / 0.39 / 0.39. Volume weighting did not help in any form. None of the out-of-sample differences is statistically significant (block bootstrap); see the report [docs/vp-macd/vp-macd_en.pdf](docs/vp-macd/vp-macd_en.pdf).
+- **Background:** adding the candle body pushes the input further in the direction the day closed, so crosses come a little earlier, and λ < 1 relaxes the entry (earlier while Signal > 0, later while Signal < 0). As a stand-alone long/flat rule it still trailed buy-and-hold in 2005–17 and 2023–26 (lower drawdowns, lower return); treat it as a better-timed MACD, not a replacement for holding.
+
 **Up/Down Volume Ratio (50-day)**
 - **Calculation:** total volume on up days ÷ total volume on down days over 50 days. Baseline at 1.
 - **Background:** IBD's Up/Down Volume Ratio. Above 1 means more volume on up days, a sign of institutional accumulation.
+
+**P/E (TTM · hindsight forward · forward)**
+- **Forward** (cyan): price ÷ NTM consensus EPS. NTM = this fiscal year's and next fiscal year's estimates, weighted by how much of this fiscal year has passed (Yahoo). The source has no history, so the estimates are saved once a day for every stock in the watchlists and for any stock opened with this pane on; the line grows from the day saving started.
+- **TTM** (grey): price ÷ GAAP diluted EPS of the last 4 quarters that had been reported by that day (SEC). Each quarter counts from its release date (8-K Item 2.02), or from its 10-Q / 10-K filing date if no release is found, so nothing is used before it was public. The latest quarter appears once its 10-Q / 10-K is in SEC's XBRL data.
+- **Hindsight forward** (orange): price ÷ the actual GAAP EPS of the next 4 quarters that hadn't been reported yet on that day. This is the forward P/E the stock would have had if the estimates had been exactly right. It ends about a year before today, because those quarters haven't been reported yet.
+- **Adjustments:** SEC EPS is converted to today's share count (each value is divided by the splits after its filing date). Prices have the dividend adjustment taken back out (split adjustment only), so old P/Es aren't understated for dividend payers. Negative EPS is left blank.
+- **Background:** Yahoo's estimates are adjusted (non-GAAP), while SEC figures are GAAP, so companies with large stock-based compensation or one-off items show Forward below TTM / Hindsight. Compare each line with its own history, not with the other lines.
 
 ### 5.3 Market breadth and conditions
 
@@ -466,6 +481,7 @@ Runs on the latest day of the breadth universe.
 | NAAIM | Bundled history from 2006, then manual entry | — |
 | VIX, VIX3M | Yahoo (^VIX, ^VIX3M) | Same as prices |
 | Put/Call ratio | Yahoo option chains (SPY, QQQ) | One snapshot per day. A value taken during the session is provisional and is replaced by the final value at the first launch after the close |
+| Forward EPS estimates (P/E pane) | Yahoo (`info`, `earnings_estimate`) | One row per trading day per stock (watchlists + charts opened with the P/E pane), provisional/final like Put/Call |
 
 - **Fetch failures:** if the latest data can't be fetched (network error, Yahoo rate limit, …), cached data is shown and the status bar says "⚠ … not up to date" with the reason. Press F5 to retry.
 - **Breadth accuracy:** breadth won't match official figures exactly, partly because delisted stocks aren't included.
@@ -489,6 +505,7 @@ Runs on the latest day of the breadth universe.
 | `~/.cache/kabuview/raw_*.pkl` | Daily bars for the breadth universe |
 | `~/.cache/kabuview/fund/` | Earnings and fundamentals |
 | `~/.cache/kabuview/pcr.csv` | Put/Call ratio history |
+| `~/.local/share/kabuview/forward/<symbol>.csv` | Saved forward EPS estimates (can't be re-downloaded, so this is kept outside the cache) |
 | `~/.cache/kabuview/etf_holdings.json` | ETF top holdings for Themes (7-day cache) |
 | `~/.cache/kabuview/sectors.csv`, `members_*.csv`, `sec_tickers.json`, `nfci.csv` | Industries, constituents, SEC ticker map, NFCI |
 | `~/Pictures/KabuView/` | Screenshots |
@@ -519,7 +536,8 @@ kabuview/_native/libmvcore.so    ── breadth pre-computation in one pass (mv_
 | `kabuview/indicators.py` | Indicator math |
 | `kabuview/breadth.py` | Breadth fetching, aggregation and screener |
 | `kabuview/groups.py` | Group RS and RRG |
-| `kabuview/fundamentals.py` | Earnings and fundamentals (SEC / Yahoo), Put/Call ratio |
+| `kabuview/fundamentals.py` | Earnings and fundamentals (SEC / Yahoo), point-in-time EPS for P/E, Put/Call ratio |
+| `kabuview/valuation.py` | P/E: daily forward-estimate snapshots, dividend un-adjustment |
 | `kabuview/data.py` | Price fetching, caching and bar resampling |
 | `rust/mvcore/` | Compute library (libmvcore.so) |
 

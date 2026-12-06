@@ -1,4 +1,4 @@
-"""決算日・業績（EPS / 売上の前年同期比）と、オプションの Put/Call 比（SPY・QQQ、毎日保存）
+"""決算日・業績（EPS / 売上の前年同期比）、PE 用の公表日つき EPS（SEC）と、オプションの Put/Call 比（SPY・QQQ、毎日保存）
 
 決算・業績は yfinance。銘柄ごとに ~/.cache/kabuview/fund/<銘柄>.json に1日キャッシュ。
 Put/Call 比は直近4つの満期の出来高・建玉の合計から計算し、1日1行 ~/.cache/kabuview/pcr.csv に追記（履歴は自前で貯まる）。
@@ -109,6 +109,86 @@ def sec_quarterly(facts: dict, tags: list[str], unit: str, flow: bool = True) ->
     return best, best_tag
 
 
+def _split_factor(filed: str, splits: list) -> float:
+    """提出日より後の株式分割の倍率（SEC の EPS は提出時点の株数ベースなので、今の株数ベースに直すのに使う）"""
+    f = 1.0
+    for d, r in splits:
+        if d > filed and r and r > 0:
+            f *= r
+    return f
+
+
+def sec_eps_pit(facts: dict, splits: list, er_dates: list | None = None) -> list:
+    """四半期 EPS（GAAP 希薄化後）を公表日つきで [(期末日, EPS, 公表日), ...]。
+    - EPS は今の株数ベース（各値をその提出日より後の分割で割る）。値は最後に提出されたもの（訂正・再掲を反映）
+    - 公表日 = その期が最初に提出された日（10-Q / 10-K）。8-K（Item 2.02）の決算発表日が
+      期末日〜最初の提出日の間にあれば、そちらを使う（決算発表は 10-Q より数週間早い）
+    - 10-K しか無い第4四半期は 通期 − 第1〜3四半期。タグが途中で変わる会社もあるので EPS_TAGS を順に合わせる"""
+    gaap = facts.get("facts", {}).get("us-gaap", {})
+    merged: dict = {}
+    for tag in EPS_TAGS:
+        rows = gaap.get(tag, {}).get("units", {}).get("USD/shares")
+        if not rows:
+            continue
+        q, fy = {}, {}                            # 期末日 → [開始日, 値, 最後の提出日, 最初の提出日]
+        for r in rows:
+            if "start" not in r or "end" not in r or r.get("form", "").split("/")[0] not in ("10-Q", "10-K"):
+                continue
+            d = _days(r["start"], r["end"])
+            tgt = q if 80 <= d <= 100 else fy if 350 <= d <= 380 else None
+            if tgt is None:
+                continue
+            filed = r.get("filed", "")
+            v = float(r["val"]) / _split_factor(filed, splits)
+            cur = tgt.get(r["end"])
+            if cur is None:
+                tgt[r["end"]] = [r["start"], v, filed, filed]
+                continue
+            if filed >= cur[2]:
+                cur[0], cur[1], cur[2] = r["start"], v, filed
+            cur[3] = min(cur[3], filed)
+        for end, (start, val, last, first) in fy.items():
+            if end in q:
+                continue
+            inside = [v for e, (st, v, _, _) in q.items() if st >= start and e < end]
+            if len(inside) == 3:
+                q[end] = [start, val - sum(inside), last, first]
+        for end, v in q.items():
+            merged.setdefault(end, v)
+    er = sorted(er_dates or [])
+    out = []
+    for end in sorted(merged):
+        first = merged[end][3]
+        ann = [d for d in er if end < d <= first]
+        out.append((end, merged[end][1], ann[-1] if ann else first))
+    return out
+
+
+def pe_steps(pit: list) -> list:
+    """各公表日の時点で分かっている四半期から [(日付, TTM EPS, 後から見た Forward EPS), ...]。
+    TTM = 直近の発表済み4四半期の合計。後から見た Forward = その時点で未発表だった次の4四半期の（実際の）合計。
+    4四半期が連続していない・まだ発表されていない場合は None"""
+    if not pit:
+        return []
+    ends = [pd.Timestamp(e) for e, _, _ in pit]
+    vals = [v for _, v, _ in pit]
+
+    def run(i0: int) -> float | None:          # i0..i0+3 が連続した4四半期なら合計
+        if i0 < 0 or i0 + 3 >= len(pit):
+            return None
+        if any(not 75 <= (ends[k + 1] - ends[k]).days <= 105 for k in range(i0, i0 + 3)):
+            return None
+        return float(sum(vals[i0:i0 + 4]))
+
+    out = []
+    for day in sorted({a for _, _, a in pit}):
+        known = [i for i, (_, _, a) in enumerate(pit) if a <= day]
+        last = max(known)                         # 発表済みで一番新しい四半期
+        ttm = run(last - 3) if all(i in known for i in range(last - 3, last + 1)) else None
+        out.append((day, ttm, run(last + 1)))
+    return out
+
+
 def sec_earnings_dates(cik: int) -> list[str]:
     """決算発表日 = 8-K の Item 2.02（Results of Operations）の提出日"""
     sub = _sec_get(f"https://data.sec.gov/submissions/CIK{cik:010d}.json")
@@ -120,7 +200,7 @@ def sec_earnings_dates(cik: int) -> list[str]:
     return sorted(set(out))
 
 
-def fetch_sec(symbol: str) -> dict:
+def fetch_sec(symbol: str, splits: list | None = None) -> dict:
     cik = cik_for(symbol)
     if cik is None:
         return {"sec_error": "not in SEC ticker list (non-US or ETF?)"}
@@ -129,19 +209,36 @@ def fetch_sec(symbol: str) -> dict:
     eps, etag = sec_quarterly(facts, EPS_TAGS, "USD/shares")
     out = {"cik": cik, "sec_sales": [[d, v] for d, v in sales[-16:]], "sec_eps": [[d, v] for d, v in eps[-16:]],
            "sec_tags": [stag, etag]}
+    er = []
     try:
-        out["sec_er_dates"] = sec_earnings_dates(cik)[-16:]
+        er = sec_earnings_dates(cik)
+        out["sec_er_dates"] = er[-16:]
     except Exception as e:
         out["sec_er_error"] = str(e)
+    out["sec_eps_pit"] = [list(r) for r in sec_eps_pit(facts, splits or [], er)]
     return out
 
 
 def fetch(symbol: str) -> dict:
     import yfinance as yf
     t = yf.Ticker(symbol)
-    out = {"symbol": symbol, "earnings": [], "eps": [], "sales": [], "fetched": time.time(), "v": 2}
+    out = {"symbol": symbol, "earnings": [], "eps": [], "sales": [], "fetched": time.time(), "v": 3}
+    splits = []
+    try:                                          # SEC の EPS を今の株数ベースに直すのに使う
+        sp = t.splits
+        if sp is not None and len(sp):
+            splits = [[pd.Timestamp(d).strftime("%Y-%m-%d"), float(r)] for d, r in sp.items() if r and r > 0]
+    except Exception as e:
+        out["split_error"] = str(e)
+    out["splits"] = splits
+    try:                                          # PE 用に株価の配当調整を戻すのに使う（金額は分割調整済み）
+        dv = t.dividends
+        out["dividends"] = [[pd.Timestamp(d).strftime("%Y-%m-%d"), float(v)] for d, v in dv.items() if v and v > 0] \
+            if dv is not None else []
+    except Exception as e:
+        out["div_error"] = str(e)
     try:
-        out.update(fetch_sec(symbol))
+        out.update(fetch_sec(symbol, splits))
     except Exception as e:
         out["sec_error"] = str(e)
     try:
@@ -189,7 +286,7 @@ def cached(symbol: str, max_age: float = 86400) -> dict | None:
     f = CACHE / f"{symbol.replace('/', '_')}.json"
     try:
         d = json.loads(f.read_text())
-        if d.get("v") == 2 and time.time() - float(d.get("fetched", 0)) < max_age:
+        if d.get("v") == 3 and time.time() - float(d.get("fetched", 0)) < max_age:
             return d
     except Exception:
         pass

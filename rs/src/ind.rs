@@ -154,6 +154,53 @@ pub fn ema(x: &[f64], n: usize) -> Vec<f64> {
     out
 }
 
+/// VP-MACD（Lin et al. 2026, arXiv:2604.26063）。Python の indicators.vp_macd と同じ。
+/// P*ₜ = Σ(前日までの n 本) Close·Vol·σ·r ÷ ΣVol、σ = STD_m(High−Low) ÷ Close、r = (Close−Open) ÷ (High−Low)。
+/// 戻り値: (VP-MACD, Signal, 買い, 売り)。買い = λ·Signal の上抜け（ノーポジ時）、売り = Signal の下抜け（保有時）
+/// paper = false（既定の Optimized）なら P* = 2·Close − Open（n・m・出来高は使わない。indicators.vp_macd の説明を参照）
+pub fn vp_macd(b: &Bars, n: usize, m: usize, lam: f64, paper: bool) -> (Vec<f64>, Vec<f64>, Vec<bool>, Vec<bool>) {
+    let len = b.len();
+    let (o, h, l, c, v) = (&b.o, &b.h, &b.l, &b.c, &b.v);
+    if !paper {
+        let ps: Vec<f64> = (0..len).map(|i| 2.0 * c[i] - o[i]).collect();
+        return macd_lambda(&ps, lam);
+    }
+    let rng: Vec<f64> = (0..len).map(|i| h[i] - l[i]).collect();
+    let sd = rolling_std(&rng, m, m);
+    let term: Vec<f64> = (0..len).map(|i| {
+        let r = if rng[i] > 0.0 { (c[i] - o[i]) / rng[i] } else if rng[i].is_finite() { 0.0 } else { NAN };
+        c[i] * v[i] * (sd[i] / c[i]) * r
+    }).collect();
+    let num = shift1(&rolling_sum(&term, n, n));
+    let den = shift1(&rolling_sum(v, n, n));
+    let ps: Vec<f64> = (0..len).map(|i| if den[i] > 0.0 { num[i] / den[i] } else { NAN }).collect();
+    macd_lambda(&ps, lam)
+}
+
+/// P* の MACD(12, 26, 9) と λ つきの売買（ロングのみ）
+fn macd_lambda(ps: &[f64], lam: f64) -> (Vec<f64>, Vec<f64>, Vec<bool>, Vec<bool>) {
+    let len = ps.len();
+    let (ef, es) = (ema(ps, 12), ema(ps, 26));
+    let line: Vec<f64> = (0..len).map(|i| ef[i] - es[i]).collect();
+    let sig = ema(&line, 9);
+    let (mut buy, mut sell) = (vec![false; len], vec![false; len]);
+    let mut held = false;
+    for i in 1..len {
+        let (a0, a1, s0, s1) = (line[i - 1], line[i], sig[i - 1], sig[i]);
+        if !(a0.is_finite() && a1.is_finite() && s0.is_finite() && s1.is_finite()) {
+            continue;
+        }
+        if !held && a0 <= lam * s0 && a1 > lam * s1 {
+            buy[i] = true;
+            held = true;
+        } else if held && a0 >= s0 && a1 < s1 {
+            sell[i] = true;
+            held = false;
+        }
+    }
+    (line, sig, buy, sell)
+}
+
 /// Wilder の RMA（TradingView の ta.rma: 最初の有効な n 本の SMA を初期値に）
 pub fn rma(x: &[f64], n: usize) -> Vec<f64> {
     let len = x.len();
@@ -540,6 +587,27 @@ fn build_local(b: &Bars, cfg: &IndCfg) -> Local {
         rp.items.push(line(rsi(c, rn), "#7e57c2", "RSI", 1.4, true, false));
         before_rs.push(rp);
     }
+    if show(cfg, "vpmacd", false) {
+        let (vn, vm, lam) = ((cfg.vpm_n as usize).max(1), (cfg.vpm_std as usize).max(1), cfg.vpm_lambda);
+        let paper = cfg.vpm_formula == "Paper";
+        let (ln, sg, buy, sell) = vp_macd(b, vn, vm, lam, paper);
+        let title = if paper { format!("VP-MACD paper (12, 26, 9; N {vn}, σ {vm}, λ {lam:.2})") }
+                    else { format!("VP-MACD optimized: P* = 2C − O (12, 26, 9; λ {lam:.2})") };
+        let mut mp = pane("vpmacd", title, 1.4);
+        mp.decimals = 3;
+        mp.items.push(level(0.0, "#787b86", ""));
+        let hist: Vec<f64> = (0..n).map(|i| ln[i] - sg[i]).collect();
+        let ci = hist.iter().map(|&x| (x < 0.0) as u8).collect();
+        mp.items.push(Item::Bars { y: hist, ci, colors: colors(&["#26a69a99", "#ef535099"]), name: "Hist".into(), ranged: true });
+        mp.items.push(line(ln.clone(), "#2962ff", "VP-MACD", 1.4, true, false));
+        mp.items.push(line(sg.clone(), "#ff9800", "Signal", 1.2, true, false));
+        if lam != 1.0 {
+            mp.items.push(line(sg.iter().map(|&s| lam * s).collect(), "#9598a1", "λ·Signal", 1.0, false, true));
+        }
+        marks(&mut mp.items, &ln, buy, "#4caf50", "tri_up", "below", "", 4.0);
+        marks(&mut mp.items, &ln, sell, "#f44336", "tri_down", "above", "", 4.0);
+        before_rs.push(mp);
+    }
 
     let mut after_rs = vec![];
     if show(cfg, "atr", false) {
@@ -645,7 +713,7 @@ pub fn server_part(cfg: &IndCfg) -> serde_json::Value {
     let mut v = serde_json::to_value(cfg).unwrap_or_default();
     if let Some(o) = v.as_object_mut() {
         for k in ["ema_on", "ema", "sma_on", "sma", "bb", "bb_params", "kc", "kc_params", "vwap", "vwap_anchor", "atr_len",
-                  "atr_mode", "dev_type", "dev_len", "dev_std", "rsi_len", "rsi_ob", "rsi_os", "hidden", "heights"] {
+                  "atr_mode", "dev_type", "dev_len", "dev_std", "rsi_len", "rsi_ob", "rsi_os", "vpm_n", "vpm_std", "vpm_lambda", "vpm_formula", "hidden", "heights"] {
             o.remove(k);
         }
         if let Some(s) = o.get_mut("show").and_then(|s| s.as_object_mut()) {
@@ -658,7 +726,7 @@ pub fn server_part(cfg: &IndCfg) -> serde_json::Value {
 }
 
 /// 表示の切り替えのうち、自前で作るペインだけに関係するもの
-pub const LOCAL_SHOW: &[&str] = &["volume", "udvr", "dvol", "rsi", "atr", "dev", "vmarks"];
+pub const LOCAL_SHOW: &[&str] = &["volume", "udvr", "dvol", "rsi", "vpmacd", "atr", "dev", "vmarks"];
 
 #[cfg(test)]
 mod tests {

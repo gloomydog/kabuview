@@ -76,6 +76,10 @@ pub struct IndCfg {
     pub rsi_len: u32,
     pub rsi_ob: f64,
     pub rsi_os: f64,
+    pub vpm_n: u32,
+    pub vpm_std: u32,
+    pub vpm_lambda: f64,
+    pub vpm_formula: String,
     pub vwap: bool,
     pub vwap_anchor: String,
     pub rs_mode: String,
@@ -110,6 +114,7 @@ impl Default for IndCfg {
             .iter().map(|(k, v)| (k.to_string(), *v)).collect();
         IndCfg { ema_on: true, ema: "21".into(), sma_on: true, sma: "50,200".into(), bb: false, bb_params: "20,2".into(),
                  kc: false, kc_params: "20,2,10".into(), rsi_len: 14, rsi_ob: 70.0, rsi_os: 30.0,
+                 vpm_n: 20, vpm_std: 20, vpm_lambda: 0.82, vpm_formula: "Optimized".into(),
                  vwap: false, vwap_anchor: "Session".into(), rs_mode: "RS Rating".into(), bench: "SPY".into(), atr_len: 14,
                  atr_mode: "ATR% multiple".into(), dev_type: "SMA".into(), dev_len: 25, dev_std: 2, nhnl_split: false, nhnl_bg: true,
                  show, hidden: vec![], heights: HashMap::new() }

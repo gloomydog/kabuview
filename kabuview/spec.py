@@ -244,6 +244,26 @@ def build(df: pd.DataFrame, tf: str, sym: str, cfg: dict, x: dict) -> list[dict]
         RS_.line(ind.rsi(close, rn).to_numpy(), "#7e57c2", "RSI", width=1.4)
         panes.append(RS_.d)
 
+    # ---- VP-MACD
+    if not local and show.get("vpmacd", False):
+        vn, vm = max(1, int(cfg.get("vpm_n", 20))), max(1, int(cfg.get("vpm_std", 20)))
+        lam = float(cfg.get("vpm_lambda", 0.82))
+        fm = "Paper" if cfg.get("vpm_formula") == "Paper" else "Optimized"
+        line_, sig_, buy, sell = ind.vp_macd(df, vn, vm, 12, 26, 9, lam, fm)
+        title = (f"VP-MACD paper (12, 26, 9; N {vn}, σ {vm}, λ {lam:.2f})" if fm == "Paper"
+                 else f"VP-MACD optimized: P* = 2C − O (12, 26, 9; λ {lam:.2f})")
+        VM = P("vpmacd", title, 1.4, decimals=3)
+        VM.level(0, "#787b86")
+        hist = line_ - sig_
+        VM.bars(hist, (hist < 0).astype(np.uint8), ["#26a69a99", "#ef535099"], "Hist")
+        VM.line(line_, "#2962ff", "VP-MACD", width=1.4)
+        VM.line(sig_, "#ff9800", "Signal", width=1.2)
+        if lam != 1.0:
+            VM.line(lam * sig_, "#9598a1", "λ·Signal", width=1.0, ranged=False, dash=True)
+        VM.marks(line_, buy, "#4caf50", shape="tri_up", pos="below", size=4.0)
+        VM.marks(line_, sell, "#f44336", shape="tri_down", pos="above", size=4.0)
+        panes.append(VM.d)
+
     # ---- relative strength
     mode = cfg.get("rs_mode", "RS Rating")
     bench = x.get("bench")
@@ -434,6 +454,21 @@ def build(df: pd.DataFrame, tf: str, sym: str, cfg: dict, x: dict) -> list[dict]
                 PC.line(yv, col, k_.replace("_vol", ""), width=1.3)
                 PC.marks(yv, np.isfinite(yv), col, shape="dot", pos="at", size=2.0)
         panes.append(PC.d)
+    if show.get("pe"):
+        PE = P("pe", "P/E — TTM: GAAP EPS of last 4 reported quarters (SEC) · Hindsight fwd: actual EPS of the next 4 quarters "
+                     "(SEC) · Forward: NTM estimate (Yahoo, saved daily)", 1.4, decimals=1, floor0=True)
+        got = False
+        for k_, col, name, w in (("pe_ttm", "#9598a1", "TTM", 1.3), ("pe_hind", "#ff9800", "Hindsight fwd", 1.3),
+                                 ("pe_fwd", "#26c6da", "Forward", 1.6)):
+            yv = x.get(k_)
+            if yv is not None and np.isfinite(yv).any():
+                PE.line(yv, col, name, width=w)
+                got = True
+        if x.get("pe_fwd") is not None and x.get("pe_fwd_n", 0) < 30:   # 保存し始めは点で見えるように
+            PE.marks(x["pe_fwd"], np.isfinite(x["pe_fwd"]), "#26c6da", shape="dot", pos="at", size=2.0)
+        if not got:
+            PE.d["title"] = "P/E — no data yet (needs SEC filings for US stocks; forward estimates are saved from today on)"
+        panes.append(PE.d)
     ddd = x.get("dd")
     if show.get("dd") and ddd:
         DD = P("dd", "Distribution Days (25 sessions, IBD rules; incl. stalling days if enabled)", 1.2, decimals=0, floor0=True, fixed=[0, 6])

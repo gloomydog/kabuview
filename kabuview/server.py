@@ -124,6 +124,7 @@ class Server:
         self.themes_cache = None
         self.latest: dict = {}              # チャートの枠 → 最新の要求 id
         self.fund_pending: set = set()
+        self.fwd_pending: set = set()
         self.refreshing: set = set()        # 裏で最新化中の (銘柄, 足, 時間外)
         self.first_chart = threading.Event()  # 最初のチャートを返すまで Breadth の読み込みを待たせる
 
@@ -213,6 +214,7 @@ class Server:
                     FU.pcr_update()
                 except Exception as e:
                     status(f"Put/Call snapshot failed: {e}")
+                self.pool.submit(self._safe, self._forward_watchlists)
             if changed or self.nfci is None:
                 self.rs_cache.clear()
                 self.rs_u.clear()
@@ -367,6 +369,8 @@ class Server:
             pc = FU.pcr_demo() if self.demo else FU.pcr_load()
             if len(pc):
                 x["pcr"] = {k: al(pc[k], 3) for k in pc.columns if pc[k].notna().any()}
+        if show.get("pe"):
+            self._pe(sym, tf, df, al, x, meta)
         if show.get("naaim"):
             try:
                 na = D.synthetic_naaim() if self.demo and hasattr(D, "synthetic_naaim") else NAAIM.load(CONFIG_DIR)
@@ -382,14 +386,61 @@ class Server:
                 "panes": panes, "meta": meta}
 
     # ------------------------------------------------------------ Market / Screener
-    def fund_summary(self, sym: str):
-        """決算・業績（キャッシュのみ。無ければ裏で取得して fund_ready を通知）"""
+    def _forward_watchlists(self):
+        """ウォッチリストの全銘柄の予想 EPS をその日の分だけ保存（Forward PE の履歴は自前で貯める）"""
+        from . import valuation as VA
+        wl = load_json(CONFIG_DIR / "watchlists.json", {})
+        syms = [s_ for lst in (wl.get("lists") or {}).values() for s_ in lst]
+        n = VA.update_many(syms, status)
+        if n:
+            status(f"Forward EPS saved for {n} symbols")
+
+    def _pe(self, sym, tf, df, al, x, meta):
+        """PE ペイン用: TTM（SEC）・後から見た Forward（SEC）・Forward（Yahoo 予想、毎日保存）"""
         from . import fundamentals as FU
-        if self.demo:
-            return FU.summary(FU.demo(sym), pd.Timestamp("2026-11-18"))
+        from . import valuation as VA
+        close = df["Close"].to_numpy(float)
+        d = None if self.demo else self.fund_raw(sym)
+        if d and d.get("dividends"):              # チャートの株価は配当調整済みなので、PE には調整前の株価を使う
+            try:
+                daily = df if tf == "1D" else self.prices(sym, "1D")
+                fac = al(VA.dividend_factor(daily["Close"], d["dividends"]))
+                if fac is not None:
+                    close = close / np.where(np.isfinite(fac) & (fac > 0), fac, 1.0)
+            except Exception as e:
+                meta["pe_error"] = str(e)
+        steps = FU.pe_steps(d.get("sec_eps_pit") or []) if d else []
+        if steps:
+            for col, key in ((1, "pe_ttm"), (2, "pe_hind")):
+                eps = al(VA.steps_series(steps, col), 200)   # 四半期ごとの階段。決算が途絶えたら半年強で切る
+                x[key] = VA.pe(close, eps)
+        if self.demo or sym.startswith("^") or "=" in sym:
+            return
+        fw = VA.load(sym)
+        if len(fw):
+            x["pe_fwd"] = VA.pe(close, al(fw["ntm_eps"], 10))
+            x["pe_fwd_n"] = int(fw["ntm_eps"].notna().sum())
+        from . import mcal
+        key = (sym, mcal.current_session())      # 失敗・対象外（ETF など）でも同じ取引日・同じ状態では1回だけ
+        with self.lock:
+            if key in self.fwd_pending or not VA.needs_update(sym):
+                return
+            self.fwd_pending.add(key)
+
+        def job():
+            try:
+                if VA.update(sym):
+                    send({"event": "fund_ready", "symbol": sym})
+            except Exception as e:
+                status(f"{sym}: forward EPS failed ({e})")
+        self.pool.submit(job)
+
+    def fund_raw(self, sym: str):
+        """決算・業績の生データ（キャッシュのみ。無ければ裏で取得して fund_ready を通知し None）"""
+        from . import fundamentals as FU
         d = FU.cached(sym)
         if d is not None:
-            return FU.summary(d)
+            return d
         if sym.startswith("^") or "=" in sym:
             return None
         with self.lock:
@@ -407,6 +458,14 @@ class Server:
                 self.fund_pending.discard(sym)
         self.pool.submit(job)
         return None
+
+    def fund_summary(self, sym: str):
+        """決算・業績（キャッシュのみ。無ければ裏で取得して fund_ready を通知）"""
+        from . import fundamentals as FU
+        if self.demo:
+            return FU.summary(FU.demo(sym), pd.Timestamp("2026-11-18"))
+        d = self.fund_raw(sym)
+        return FU.summary(d) if d is not None else None
 
     def cmd_market(self, req):
         from .market import INDICES, LABELS, index_row

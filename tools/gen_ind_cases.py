@@ -14,7 +14,8 @@ def load(name):
 ALL = {"ema": "10, 21", "sma": "50,150,200", "bb": True, "bb_params": "20,2.5", "kc": True, "kc_params": "20,1.5",
        "vwap": True, "vwap_anchor": "Session", "atr_len": 14, "atr_mode": "ATR% multiple", "dev_type": "SMA",
        "dev_len": 25, "dev_std": 2, "rsi_len": 14, "rsi_ob": 70, "rsi_os": 30,
-       "show": {"volume": True, "udvr": True, "dvol": True, "rsi": True, "atr": True, "dev": True, "rs": False,
+       "vpm_n": 20, "vpm_std": 20, "vpm_lambda": 0.82, "vpm_formula": "Optimized",
+       "show": {"volume": True, "udvr": True, "dvol": True, "rsi": True, "vpmacd": True, "atr": True, "dev": True, "rs": False,
                 "stats": True, "patterns": True, "vmarks": True, "earn": False, "ad": False, "nhnl": False, "nfci": False}}
 def v(**kw):
     c = json.loads(json.dumps(ALL)); show = kw.pop("show", {})
@@ -22,7 +23,7 @@ def v(**kw):
 daily = load("AAPL_1d")
 cases = [
     ("AAPL 1D", daily, "1D", v()),
-    ("AAPL 1D vwap Week, ATR, dev EMA", daily, "1D", v(vwap_anchor="Week", atr_mode="ATR", dev_type="EMA", dev_std=3, rsi_len=7)),
+    ("AAPL 1D vwap Week, ATR, dev EMA", daily, "1D", v(vwap_anchor="Week", atr_mode="ATR", dev_type="EMA", dev_std=3, rsi_len=7, vpm_n=10, vpm_std=5, vpm_lambda=1.0, vpm_formula="Paper")),
     ("AAPL 1W", D.from_base(daily, "1W"), "1W", v(vwap_anchor="Month")),
     ("AAPL 1M", D.from_base(daily, "1M"), "1M", v(vwap_anchor="Quarter")),
     ("AAPL 1Y", D.from_base(daily, "1Y"), "1Y", v(vwap_anchor="Year")),

@@ -15,6 +15,53 @@ def ema(s: pd.Series, n: int) -> pd.Series:
     return s.ewm(span=n, adjust=False, min_periods=1).mean()
 
 
+def vp_macd(df: pd.DataFrame, n: int = 20, m: int = 20, fast: int = 12, slow: int = 26, sig: int = 9, lam: float = 0.82,
+            formula: str = "Optimized"):
+    """VP-MACD。formula = "Optimized"（既定）なら P* = 2·Close − Open = Close + (Close − Open)。
+    論文の P·(1 + σ·r) で σ をその日の値幅 ÷ 終値にすると、ちょうどこの形になる（出来高・n・m は使わない）。
+    SPY・QQQ・DIA・IWM で 2018〜2022 年に式とパラメータを選び、2005〜2017 年と 2023〜2026 年で確かめたもの（λ 0.82）。差は統計的に有意ではない（docs/vp-macd を参照）。
+
+    formula = "Paper" は論文（Lin et al. 2026, arXiv:2604.26063）の式そのまま。価格の代わりに次の P* で MACD を作る:
+      σᵢ = STD(Highᵢ − Lowᵢ) ÷ Closeᵢ          … 値幅のばらつき（STD は直近 m 本、母標準偏差）
+      rᵢ = (Closeᵢ − Openᵢ) ÷ (Highᵢ − Lowᵢ)   … ローソク足の実体の向きと強さ（−1〜1。値幅 0 なら 0）
+      P*ₜ = Σᵢ₌ₜ₋ₙ^ₜ₋₁ Closeᵢ·Volᵢ·σᵢ·rᵢ ÷ Σ Volᵢ … 前日までの n 本（当日を含まない。論文の式 (8) のとおり）
+    VP-MACD = EMA_fast(P*) − EMA_slow(P*)、Signal = EMA_sig(VP-MACD)。
+    売買（論文の式 (13)、ロングのみ）: 買い = VP-MACD が λ·Signal を上抜け（ノーポジのとき）、
+    売り = VP-MACD が Signal を下抜け（保有中のとき）。
+    論文に書かれていない n・m は既定 20。戻り値: (VP-MACD, Signal, 買い, 売り)"""
+    o, h, l, c, v = (df[k].to_numpy(float) for k in ("Open", "High", "Low", "Close", "Volume"))
+    if formula != "Paper":
+        return _macd_lambda(2 * c - o, fast, slow, sig, lam)
+    rng = h - l
+    sigma = pd.Series(rng).rolling(m, min_periods=m).std(ddof=0).to_numpy() / c
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = np.where(rng > 0, (c - o) / rng, np.where(np.isfinite(rng), 0.0, np.nan))
+    num = pd.Series(c * v * sigma * r).rolling(n, min_periods=n).sum().shift(1).to_numpy()
+    den = pd.Series(v).rolling(n, min_periods=n).sum().shift(1).to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        pstar = np.where(den > 0, num / den, np.nan)
+    return _macd_lambda(pstar, fast, slow, sig, lam)
+
+
+def _macd_lambda(pstar, fast, slow, sig, lam):
+    """P* の MACD と、λ つきの売買（ロングのみ）"""
+    ps = pd.Series(pstar)
+    line = (ps.ewm(span=fast, adjust=False, min_periods=1).mean() - ps.ewm(span=slow, adjust=False, min_periods=1).mean()).to_numpy()
+    signal = pd.Series(line).ewm(span=sig, adjust=False, min_periods=1).mean().to_numpy()
+    k = len(line)
+    buy, sell = np.zeros(k, bool), np.zeros(k, bool)
+    held = False
+    for i in range(1, k):
+        a0, a1, s0, s1 = line[i - 1], line[i], signal[i - 1], signal[i]
+        if not np.isfinite([a0, a1, s0, s1]).all():
+            continue
+        if not held and a0 <= lam * s0 and a1 > lam * s1:
+            buy[i], held = True, True
+        elif held and a0 >= s0 and a1 < s1:
+            sell[i], held = True, False
+    return line, signal, buy, sell
+
+
 def rs_line(close: pd.Series, bench: pd.Series) -> pd.Series:
     """Relative Strength line = 銘柄 / ベンチマーク"""
     return close / bench

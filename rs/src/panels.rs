@@ -1291,6 +1291,20 @@ fn panes_tab(ind: &mut IndCfg, ui: &mut egui::Ui) {
             ui.add(egui::DragValue::new(&mut ind.rsi_os).range(0.0..=50.0).speed(1.0).prefix("OS "));
         });
         ui.end_row();
+        chk(ind, ui, "vpmacd", "VP-MACD (buy: λ × Signal cross)", false);
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("vpmf").selected_text(&ind.vpm_formula).width(90.0).show_ui(ui, |ui| {
+                for f in ["Optimized", "Paper"] {
+                    ui.selectable_value(&mut ind.vpm_formula, f.to_string(), f);
+                }
+            });
+            if ind.vpm_formula == "Paper" {
+                ui.add(egui::DragValue::new(&mut ind.vpm_n).range(1..=250).prefix("N "));
+                ui.add(egui::DragValue::new(&mut ind.vpm_std).range(2..=250).prefix("σ "));
+            }
+            ui.add(egui::DragValue::new(&mut ind.vpm_lambda).range(0.5..=1.0).speed(0.01).fixed_decimals(2).prefix("λ "));
+        });
+        ui.end_row();
         chk(ind, ui, "rs", "Relative Strength", true);
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("rsm").selected_text(&ind.rs_mode).show_ui(ui, |ui| {
@@ -1347,6 +1361,8 @@ fn panes_tab(ind: &mut IndCfg, ui: &mut egui::Ui) {
         ui.end_row();
         chk(ind, ui, "er_avwap", "AVWAP from the last earnings date", false);
         chk(ind, ui, "udvr", "Up/Down Volume ratio (50) pane", false);
+        ui.end_row();
+        chk(ind, ui, "pe", "P/E pane (TTM · hindsight forward · forward, saved daily)", false);
         ui.end_row();
     });
     ui.label(RichText::new("More breadth").color(MUTED));
