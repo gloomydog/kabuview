@@ -41,6 +41,15 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - `run.sh` starts the bundled prebuilt binary `bin/kabuview-rs`, which spawns the Python data server (`.venv/bin/python -m kabuview.server`) in the background. You don't need Rust installed.
 - To use a different Python: `KABUVIEW_PYTHON=/path/to/python ./run.sh`
 
+### Uninstall
+
+```bash
+./uninstall.sh --dry-run   # list what would be removed
+./uninstall.sh             # remove caches, settings, saved data, screenshots, .venv and build outputs (asks first)
+```
+
+Options: `-y` (no prompt), `--keep-config` (keep settings, drawings, watchlists and saved forward EPS), `--keep-screenshots`, `--yfinance-cache` (also remove `~/.cache/py-yfinance`, shared with other yfinance users), `--purge` (also delete this folder, sources and `.git` included).
+
 ---
 
 ## 2. Screen and controls
