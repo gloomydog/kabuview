@@ -357,6 +357,18 @@ The universe is the common stock on the exchanges chosen in Indicators → Bread
 - **What it is:** 30-day expected volatility implied by S&P 500 options. Lines at 20 and 30; the legend shows VIX ÷ VIX3M.
 - **Background:** the "fear gauge". VIX/VIX3M above 1 (an inverted term structure, i.e. backwardation) signals acute short-term stress, often late in a selloff.
 
+**Leader Health**
+- **What it is:** leaders = stocks whose RS score is in the top 20% of the universe that day (≈ RS Rating 80+, ranked per exchange). The pane shows the share of leaders above their 20- and 50-day MAs (cyan, blue) against the whole market's % above 50MA (grey dashed). Stretches where the spread (leaders − market) is in the top 25% of the past year are shaded orange. The legend shows the spread, the number of leaders, and Breaks: leaders that closed above the 50-day MA the day before and below it today, on volume at least 1.5× the prior 50-day average. "BRK" marks the first day on which the last 5 days' breaks reach 6% of the leaders.
+- **Background:** flags a narrow market, where leaders hold up but the rest don't follow. On NASDAQ data for 2017–2026, days in the top-quartile spread were followed by an average 20-day SPY return of −0.06%, against +1.64% on other days. The average worst drawdown within 20 days was −3.7%, against −2.2%. BRK marks choppy stretches with deeper drawdowns, although the 20-day returns that follow are not worse.
+
+**Fear × Damage**
+- **What it is:** Fear = VIX percentile over the past year (0–100); Health = % above 50MA. Both are split at 50 and the background is shaded by quadrant. Green = Healthy (low fear, little damage). Blue = Fear without damage. Orange = Capitulation zone (high fear, heavy damage). Red = Complacent damage (low fear, heavy damage). The current quadrant is shown top right.
+- **Background:** shows when fear and actual damage disagree. Over 2017–2026, "Fear without damage" was the best quadrant: the average 20-day SPY return was +1.7%, with 77% of those returns positive, against +1.2% for all days. Treating "Complacent damage" as a topping warning did not hold up in this sample (+1.0% average 20-day return).
+
+**Capitulation → Thrust**
+- **What it is:** the three washout conditions are VIX/VIX3M > 1, % above 20MA < 15%, and down volume ÷ up volume ≥ 4. Bars show how many conditions are met each day (0–3). "WASH" marks a day on which all three have occurred within 3 days; only the first day of a run is marked. "THRUST" marks the first day within the next 10 sessions on which up volume ÷ down volume ≥ 3 and the number of 4% gainers is at least 2× its prior 20-day average. A green triangle also appears on the price pane.
+- **Background:** confirms a rebound after capitulation with volume and breadth, like a breadth-based follow-through day. On NASDAQ data for 2017–2026 it fired 12 times. The 20-day SPY return was positive 9 times, averaging +2.9%. It caught the March 2020 and April 2025 lows, but also fired on bear-market rallies in 2022. Treat it as a guide, since the sample is small.
+
 **Put/Call ratio (SPY, QQQ)**
 - **Calculation:** put volume ÷ call volume across the nearest 4 expirations (yfinance option chains).
   - History isn't available from the source, so one snapshot per day is saved at startup to build it.

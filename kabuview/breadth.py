@@ -15,6 +15,7 @@ import io
 import pickle
 import re
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -603,7 +604,71 @@ def counts_from(prep: dict, filters: dict | None = None) -> pd.DataFrame:
         valid = prep["valid"][L]
         out[f"NH_{L}"] = np.where(valid, ac(is_h, eligB), np.nan)
         out[f"NL_{L}"] = np.where(valid, ac(is_l, eligB), np.nan)
+    out.update(leader_counts(prep, f))
     return pd.DataFrame(out, index=prep["index"]).astype(float)
+
+
+LEADER_PCT = 0.80          # リーダー = その日の RS スコアが母集団の上位 20%（RS Rating ≈ 80 以上）
+BREAK_VOL = 1.5            # リーダーの 50日線割れのうち、出来高が直前50日平均のこの倍以上のものを「崩れ」と数える
+
+
+def leader_counts(prep: dict, f: dict) -> dict:
+    """Leader Health 用の集計（取引所ごと。リーダーの判定もその取引所の中での RS 順位）。
+    LEAD = リーダーの数、LEADA{n} / LEADV{n} = そのうち n日線より上 / n日線が計算できる数（n = 20, 50）、
+    LBRK = 前日は50日線より上で、当日に出来高 BREAK_VOL 倍以上で50日線を割ったリーダーの数。
+    株価・SPAC フィルターだけに依存するので、その組み合わせごとに prep に保存して使い回す"""
+    if "rs" not in prep or 50 not in prep.get("above", {}):
+        return {}
+    key = (bool(f["excl_spac"]), float(f["min_price"]))
+    cache = prep.setdefault("_leaders", {})
+    if key in cache:
+        return cache[key]
+    rs = np.array(prep["rs"], dtype=np.float32, order="C")       # コピー（母集団の外を NaN にする）
+    if f["excl_spac"]:
+        rs[:, prep["spac"]] = np.nan
+    if f["min_price"] > 0:
+        with np.errstate(invalid="ignore"):
+            rs[~(prep["prev_close"] > f["min_price"])] = np.nan
+    nrow = rs.shape[0]
+    cnt = (~np.isnan(rs)).sum(axis=1)
+    thr = np.full(nrow, np.inf, np.float32)
+    ok = cnt >= 100
+    if ok.any():
+        with np.errstate(invalid="ignore"), warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            thr[ok] = np.nanquantile(rs[ok], LEADER_PCT, axis=1)
+    with np.errstate(invalid="ignore"):
+        lead = rs >= thr[:, None]                                # NaN は False
+    del rs
+    out = {"LEAD": lead.sum(axis=1).astype(float)}
+    a50 = None
+    for n in (20, 50):
+        a = FAST.as_bool(prep["above"][n])
+        v = FAST.as_bool(prep["ma_valid"][n])
+        out[f"LEADA{n}"] = (lead & a & v).sum(axis=1).astype(float)
+        out[f"LEADV{n}"] = (lead & v).sum(axis=1).astype(float)
+        if n == 50:
+            a50, v50 = a, v
+    brk = np.zeros(nrow)
+    if nrow > 1:
+        cross = np.zeros_like(lead)
+        cross[1:] = lead[1:] & a50[:-1] & ~a50[1:] & v50[1:]
+        cross[:51] = False
+        ii, jj = np.nonzero(cross)
+        vol = prep.get("vol")
+        if vol is not None and len(ii):
+            keep = np.zeros(len(ii), bool)
+            off = np.arange(-50, 0)
+            for s in range(0, len(ii), 20000):               # 1回に (2万件 × 50日) ずつ
+                i_, j_ = ii[s:s + 20000], jj[s:s + 20000]
+                win = vol[i_[:, None] + off, j_[:, None]].astype(np.float64)
+                avg = win.mean(axis=1)
+                keep[s:s + 20000] = (avg > 0) & (vol[i_, j_] >= BREAK_VOL * avg)
+            np.add.at(brk, ii[keep], 1.0)
+    out["LBRK"] = brk
+    cache.clear()
+    cache[key] = out
+    return out
 
 
 def load_prepared(exchange: str, progress=lambda s: None, force: bool = False,
@@ -628,7 +693,7 @@ def combine(counts: dict[str, pd.DataFrame], period: str = "52 WEEKS", streak: i
     for df in counts.values():
         part = df[[c for c in ("ADV", "DEC", "ELIGIBLE", f"NH_{L}", f"NL_{L}",
                                "ABV20", "MAV20", "ABV40", "MAV40", "ABV50", "MAV50", "ABV200", "MAV200", "U4", "D4",
-                               "UPVOL", "DNVOL")
+                               "UPVOL", "DNVOL", "LEAD", "LEADA20", "LEADV20", "LEADA50", "LEADV50", "LBRK")
                    if c in df.columns]]
         tot = part if tot is None else tot.add(part, fill_value=0)
     nh, nl = tot[f"NH_{L}"], tot[f"NL_{L}"]
@@ -662,6 +727,19 @@ def combine(counts: dict[str, pd.DataFrame], period: str = "52 WEEKS", streak: i
         out["UPVOL"], out["DNVOL"] = uv, dv
         out["UDR"] = uv / dv.where(dv > 0)
         out["UDR10"] = uv.rolling(10).sum() / dv.rolling(10).sum().where(lambda x: x > 0)
+    # Leader Health: RS 上位20% の銘柄のうち 20日線・50日線より上にある割合と、出来高を伴う50日線割れの数
+    if "LEAD" in tot:
+        for n in (20, 50):
+            v_ = tot[f"LEADV{n}"]
+            out[f"LH{n}"] = tot[f"LEADA{n}"] / v_.where(v_ >= 20) * 100
+        out["LEAD"] = tot["LEAD"]
+        out["LBRK"] = tot["LBRK"]
+        out["LBRK5"] = tot["LBRK"].rolling(5).sum() / tot["LEAD"].where(tot["LEAD"] > 0) * 100
+        # リーダーと市場全体の差。過去1年の上位25%に入ったら「狭い相場」（一部の銘柄だけが上がっている）
+        if "PCT50" in out:
+            sp = out["LH50"] - out["PCT50"]
+            out["LHSP"] = sp
+            out["LHSP_PR"] = sp.dropna().rolling(252, min_periods=126).rank(pct=True).reindex(sp.index) * 100
     # Zweig Breadth Thrust: 上昇銘柄比率の10日EMAが 10日以内に 0.40 未満 → 0.615 超
     ratio = a / (a + d).where((a + d) > 0)
     z = ratio.ewm(span=10, adjust=False).mean()

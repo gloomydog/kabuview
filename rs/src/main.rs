@@ -101,7 +101,7 @@ impl IndCfg {
     /// 既定値はサーバー（server.py の show / BREADTH_PANES）と同じ
     pub fn uses_breadth(&self) -> bool {
         let on = |k: &str, d: bool| self.show.get(k).copied().unwrap_or(d);
-        ["ad", "nhnl", "mco", "mcs", "cumnhnl", "b4", "b4r", "pctma", "udv", "zbt"].iter()
+        ["ad", "nhnl", "mco", "mcs", "cumnhnl", "b4", "b4r", "pctma", "udv", "zbt", "lh", "fd", "cap"].iter()
             .any(|k| on(k, matches!(*k, "ad" | "nhnl")))
             || on("nfci", true)
             || (on("rs", true) && self.rs_mode == "RS Rating")

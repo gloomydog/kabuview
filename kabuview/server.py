@@ -43,7 +43,7 @@ DEFAULTS = {"exchanges": ["NASDAQ"], "nh_filters": {}, "nhnl_period": "52 WEEKS"
 from . import safeio as SIO
 
 # 市場全体の Breadth を使うペイン（どれも表示しないなら Breadth の系列を揃えない）
-BREADTH_PANES = ("ad", "nhnl", "mco", "mcs", "cumnhnl", "b4", "b4r", "pctma", "udv", "zbt")
+BREADTH_PANES = ("ad", "nhnl", "mco", "mcs", "cumnhnl", "b4", "b4r", "pctma", "udv", "zbt", "lh", "fd", "cap")
 
 
 class LRU(OrderedDict):
@@ -282,6 +282,32 @@ class Server:
         self.br_cache = (tuple(sel), counts, params, br)
         return br, sel
 
+    @staticmethod
+    def _regime(br, show, P, al) -> dict:
+        """Fear × Damage・Capitulation → Thrust（日足の Breadth と VIX で計算してから各バーに揃える）。
+        1回きりの出来事（投げ売り・反発の日）は累積回数で送り、バーごとの増え方で印を付ける
+        （週足でも週の途中の出来事が消えない）"""
+        from . import regime as RG
+
+        def daily(sym):
+            s = P(sym, "1D")["Close"]
+            s.index = s.index.normalize()
+            return s[~s.index.duplicated(keep="last")].sort_index()
+
+        out = {}
+        vix = daily("^VIX")
+        if show.get("fd"):
+            f = RG.fear_damage(vix, br["PCT50"])
+            out["fd"] = {k: al(f[k]) for k in f.columns}
+        if show.get("cap"):
+            c = RG.capitulation_thrust(vix, daily("^VIX3M"), br["PCT20"], br["UPVOL"], br["DNVOL"], br["B4UP"])
+            d = {k: al(c[k]) for k in ("NCOND", "TERM", "DNUP")}
+            d["PCT20"] = al(br["PCT20"])
+            for k in ("WASH", "THRUST"):
+                d[k + "_CUM"] = al(c[k].fillna(0).cumsum().where(c[k].notna()))
+            out["cap"] = d
+        return out
+
     def cmd_chart(self, req):
         sym, tf, ext = req["symbol"].upper(), req.get("tf", "1D"), bool(req.get("ext"))
         cfg = req.get("cfg") or {}
@@ -364,6 +390,11 @@ class Server:
                 x["vix3m"] = al(P("^VIX3M", "1D")["Close"], 5)
             except Exception as e:
                 meta["vix_error"] = str(e)
+        if br is not None and (show.get("fd") or show.get("cap")):
+            try:
+                x.update(self._regime(br, show, P, al))
+            except Exception as e:
+                meta["regime_error"] = str(e)
         if show.get("pcr"):
             from . import fundamentals as FU
             pc = FU.pcr_demo() if self.demo else FU.pcr_load()

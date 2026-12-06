@@ -435,6 +435,32 @@ def build(df: pd.DataFrame, tf: str, sym: str, cfg: dict, x: dict) -> list[dict]
             sig = np.nan_to_num(np.asarray(br["ZBT_SIG"], float)) > 0
             Z.marks(br["ZBT"], sig, "#4caf50", shape="text", pos="above", text="THRUST")
             panes.append(Z.d)
+        if show.get("lh") and br.get("LH50") is not None:
+            LH = P("lh", f"Leader Health — RS top 20% above 20 / 50MA vs whole market ({uni})", 1.5, decimals=0,
+                   fixed=[0, 100])
+            for lv_ in (20, 50, 80):
+                LH.level(lv_, "#434651")
+            lh50, mkt = np.asarray(br["LH50"], float), np.asarray(br["PCT50"], float)
+            pr_ = np.asarray(br.get("LHSP_PR", np.full(n, np.nan)), float)
+            with np.errstate(invalid="ignore"):
+                narrow = pr_ >= 75
+            nx = narrow | np.r_[narrow[1:], False]               # 区間の右端も塗る
+            LH.add({"t": "fill", "y1": f64(lh50), "y2": f64(mkt), "color": "#78909c26", "names": ["Leaders >50MA"]})
+            LH.add({"t": "fill", "y1": f64(np.where(nx, lh50, np.nan)), "y2": f64(np.where(nx, mkt, np.nan)),
+                    "color": "#ff980059", "names": ["Leaders >50MA"]})
+            LH.line(br["LH20"], "#26c6da", "Leaders >20MA", width=1.1)
+            LH.line(lh50, "#2962ff", "Leaders >50MA", width=1.6)
+            LH.line(mkt, "#9598a1", "All >50MA", width=1.1, dash=True)
+            LH.readout(br["LHSP"], "#ff9800", "Spread")
+            LH.readout(pr_, "#787b86", "Spread 1y pct")
+            LH.readout(br["LEAD"], "#787b86", "Leaders")
+            LH.readout(br["LBRK"], "#f44336", "Breaks")
+            b5 = np.asarray(br["LBRK5"], float)
+            with np.errstate(invalid="ignore"):
+                hot = b5 >= 6
+            LH.marks(np.full(n, 100.0), hot & ~np.r_[False, hot[:-1]], "#f44336", shape="text", pos="bottom",
+                     text="BRK")
+            panes.append(LH.d)
     if show.get("vix") and x.get("vix") is not None:
         VX = P("vix", "VIX (CBOE volatility index)", 1.2)
         VX.level(20, "#787b86", "20")
@@ -445,6 +471,49 @@ def build(df: pd.DataFrame, tf: str, sym: str, cfg: dict, x: dict) -> list[dict]
             with np.errstate(invalid="ignore", divide="ignore"):
                 VX.readout(np.asarray(x["vix"]) / np.asarray(x["vix3m"]), "#d1d4dc", "VIX/VIX3M")
         panes.append(VX.d)
+    fd = x.get("fd")
+    if show.get("fd") and fd is not None:
+        from . import regime as RG
+        FD = P("fd", "Fear × Damage — VIX 1y percentile vs % of stocks above 50MA" + (f" ({uni})" if uni else ""),
+               1.4, decimals=0, fixed=[0, 100])
+        q = np.asarray(fd["Q"], float)
+        for k_, col in enumerate(RG.FD_COLORS):
+            m = q == k_
+            mx = m | np.r_[m[1:], False]
+            FD.add({"t": "fill", "y1": f64(np.where(mx, 100.0, np.nan)), "y2": f64(np.where(mx, 0.0, np.nan)),
+                    "color": col + "1f", "names": []})
+        FD.level(RG.FD_FEAR, "#787b86", "50")
+        FD.line(fd["FEAR"], "#ef5350", "Fear (VIX pct)", width=1.4)
+        FD.line(fd["HEALTH"], "#2962ff", "Health (% >50MA)", width=1.4)
+        last = q[np.isfinite(q)]
+        if len(last):
+            k_ = int(last[-1])
+            FD.add({"t": "info", "lines": [[RG.FD_NAMES[k_], RG.FD_COLORS[k_]]]})
+        panes.append(FD.d)
+    cp = x.get("cap")
+    if show.get("cap") and cp is not None:
+        from . import regime as RG
+        CP = P("cap", f"Capitulation → Thrust — washout: VIX/VIX3M > {RG.CAP_TERM:g}, % >20MA < {RG.CAP_PCT20:g}, "
+                      f"down/up vol ≥ {RG.CAP_DNUP:g} (within {RG.CAP_WIN}d)", 1.2, decimals=0, fixed=[0, 3.6])
+        nc = np.asarray(cp["NCOND"], float)
+        CP.bars(nc, np.clip(np.nan_to_num(nc), 0, 3).astype(np.uint8),
+                ["#00000000", "#ffb74d80", "#ff7043b0", "#f44336"], "Conditions")
+        CP.level(3, "#434651")
+
+        def ev(k_):
+            cum = np.asarray(cp[k_ + "_CUM"], float)
+            prev = np.r_[np.nan, cum[:-1]]
+            with np.errstate(invalid="ignore"):
+                return (cum > np.nan_to_num(prev)) & np.isfinite(cum) & np.isfinite(prev)
+        wash = ev("WASH")
+        CP.marks(np.full(n, 3.0), wash & ~np.r_[False, wash[:-1]], "#f44336", shape="text", pos="above", text="WASH")
+        thr = ev("THRUST")
+        CP.marks(np.full(n, 3.0), thr, "#4caf50", shape="text", pos="above", text="THRUST")
+        pr.marks(l, thr, "#4caf50", shape="tri_up", pos="below", size=5.0)     # 価格ペインにも反発の日を
+        CP.readout(cp["TERM"], "#ef5350", "VIX/VIX3M")
+        CP.readout(cp["PCT20"], "#9598a1", "% >20MA")
+        CP.readout(cp["DNUP"], "#f44336", "Dn/Up vol")
+        panes.append(CP.d)
     if show.get("pcr") and x.get("pcr") is not None:
         PC = P("pcr", "Put/Call ratio — option volume, nearest 4 expirations (saved daily)", 1.2)
         PC.level(1.0, "#787b86", "1")

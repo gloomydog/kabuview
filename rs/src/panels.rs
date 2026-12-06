@@ -1369,7 +1369,8 @@ fn panes_tab(ind: &mut IndCfg, ui: &mut egui::Ui) {
     for (k, n) in [("pctma", "% of stocks above 20 / 40 / 50 / 200 MA"), ("udv", "Up / Down volume (whole market)"),
                    ("zbt", "Zweig Breadth Thrust"), ("vix", "VIX (and VIX3M)"), ("pcr", "Put/Call ratio (SPY, QQQ — saved daily)"),("mco", "McClellan Oscillator"), ("mcs", "McClellan Summation Index"), ("cumnhnl", "Cumulative Net New Highs−Lows"),
                    ("b4", "4% Breadth (up / down)"), ("b4r", "4% Breadth ratio (5 & 10 days)"), ("dd", "Distribution Days (NASDAQ, SPY, QQQ)"),
-                   ("naaim", "NAAIM Exposure Index")] {
+                   ("naaim", "NAAIM Exposure Index"), ("lh", "Leader Health (RS top 20% vs whole market)"),
+                   ("fd", "Fear × Damage (VIX percentile vs % above 50MA)"), ("cap", "Capitulation → Thrust (VIX term · breadth · volume)")] {
         chk(ind, ui, k, n, false);
     }
 }
