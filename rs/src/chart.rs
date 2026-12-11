@@ -77,7 +77,6 @@ struct HotLine<'a> {
     width: f32,
     dash: bool,
     title: String,
-    desc: String,
 }
 
 /// チャートから App への要望
@@ -362,7 +361,7 @@ impl Chart {
                 if let Some(l) = self.line_at(pane, &c, h, i1) {
                     paint_glow(&p, &l, i0, i1, ppb, &xpx, &ypx);
                     let v = l.y.get(show_i).copied().filter(|v| v.is_finite()).map(|v| fmt_val(v, pane.compact, pane.decimals));
-                    tip = Some((h, l.color, l.title, v, l.desc));
+                    tip = Some((h, l.color, l.title, v));
                 }
             }
             for d in self.drawings.iter().filter(|d| d.kind == "hline" && !d.p.is_empty() && d.visible(&self.bars.tf) && d.pane_key() == pane.key) {
@@ -398,8 +397,8 @@ impl Chart {
             painter.rect_filled(br, 2.0, Color32::from_rgb(0x36, 0x3a, 0x45));
             painter.galley(br.min + Vec2::new(5.0, 2.0), g, Color32::WHITE);
         }
-        if let Some((h, color, title, val, desc)) = tip {
-            paint_tip(&painter, plot, h, color, title, val, desc);
+        if let Some((h, color, title, val)) = tip {
+            paint_tip(&painter, plot, h, color, title, val);
         }
         if self.active {
             painter.rect_stroke(rect.shrink(1.0), 0.0, Stroke::new(1.5, dw::DRAW), egui::StrokeKind::Inside);
@@ -629,8 +628,7 @@ impl Chart {
             }
             let dist = line_dist(c, y, breaks.as_deref(), h);
             if dist <= HOT_PX && best.as_ref().is_none_or(|b| dist <= b.0) {
-                let (title, desc) = describe(pane, name);
-                best = Some((dist, HotLine { y: Cow::Borrowed(y), breaks: breaks.as_deref(), color: opaque(*color), width: *width, dash: *dash, title, desc }));
+                best = Some((dist, HotLine { y: Cow::Borrowed(y), breaks: breaks.as_deref(), color: opaque(*color), width: *width, dash: *dash, title: full_name(pane, name) }));
             }
         }
         // 描画ツールの AVWAP
@@ -643,8 +641,7 @@ impl Chart {
             let dist = line_dist(c, &y, None, h);
             if dist <= HOT_PX && best.as_ref().is_none_or(|b| dist <= b.0) {
                 best = Some((dist, HotLine { y: Cow::Owned(y), breaks: None, color: opaque(d.color(k_av)), width: 1.6, dash: false,
-                                             title: "Anchored VWAP".into(),
-                                             desc: format!("Volume-weighted average price since {}", self.date_text(a)) }));
+                                             title: format!("AVWAP {}", self.date_text(a)) }));
             }
         }
         best.map(|b| b.1)
@@ -974,48 +971,25 @@ fn line_dist(c: &Ctx, y: &[f64], breaks: Option<&[bool]>, h: Pos2) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// 線の名前と説明。凡例の短い名前だけでは分からないもの（upper など）は補う
-fn describe(pane: &Pane, name: &str) -> (String, String) {
+/// 線の名前。凡例の短い名前だけでは何の線か分からないもの（upper など）は補う
+fn full_name(pane: &Pane, name: &str) -> String {
+    if pane.key != "price" {
+        return name.into();
+    }
     // 上限・下限の線の設定値は、同じペインの中心線の名前「BB(20,2) mid」「KC(20,2,10)」から取る
     let params = |pre: &str| pane.items.iter().find_map(|it| match it {
-        Item::Line { name, .. } => name.strip_prefix(pre)?.split(')').next().map(String::from),
+        Item::Line { name, .. } => name.strip_prefix(pre)?.split(')').next(),
         _ => None,
     }).unwrap_or_default();
-    let period = |pre: &str| name.strip_prefix(pre).and_then(|s| s.parse::<u32>().ok());
-    if let Some(n) = period("EMA") {
-        return (name.into(), format!("Exponential moving average of the close, {n} bars"));
+    match name {
+        "upper" => format!("Bollinger upper ({})", params("BB(")),
+        "lower" => format!("Bollinger lower ({})", params("BB(")),
+        "KC upper" => format!("Keltner upper ({})", params("KC(")),
+        "KC lower" => format!("Keltner lower ({})", params("KC(")),
+        _ if name.starts_with("BB(") => format!("Bollinger middle ({})", params("BB(")),
+        _ if name.starts_with("KC(") => format!("Keltner middle ({})", params("KC(")),
+        _ => name.into(),
     }
-    if let Some(n) = period("SMA") {
-        let of = match pane.key.as_str() {
-            "price" => "the close",
-            "volume" => "volume",
-            "dvol" => "dollar volume",
-            _ => "this pane's series",
-        };
-        return (name.into(), format!("Simple moving average of {of}, {n} bars"));
-    }
-    if pane.key == "price" {
-        let (bb, kc) = (params("BB("), params("KC("));
-        let bb_k = bb.split(',').nth(1).unwrap_or("").to_string();
-        let bb_n = bb.split(',').next().unwrap_or("").to_string();
-        let kv: Vec<&str> = kc.split(',').collect();
-        let kp = |i: usize| kv.get(i).copied().unwrap_or("");
-        match name {
-            "upper" => return (format!("Bollinger upper ({bb})"), format!("{bb_n}-bar SMA + {bb_k} standard deviations")),
-            "lower" => return (format!("Bollinger lower ({bb})"), format!("{bb_n}-bar SMA − {bb_k} standard deviations")),
-            "KC upper" => return (format!("Keltner upper ({kc})"), format!("{}-bar EMA + {} × ATR({})", kp(0), kp(1), kp(2))),
-            "KC lower" => return (format!("Keltner lower ({kc})"), format!("{}-bar EMA − {} × ATR({})", kp(0), kp(1), kp(2))),
-            _ if name.starts_with("BB(") => return (format!("Bollinger middle ({bb})"), format!("{bb_n}-bar SMA of the close")),
-            _ if name.starts_with("KC(") => return (format!("Keltner middle ({kc})"), format!("{}-bar EMA of the close", kp(0))),
-            _ if name.starts_with("AVWAP ER") => return (name.into(), "Volume-weighted average price since the last earnings".into()),
-            _ if name.starts_with("VWAP(") => {
-                let anc = name.trim_start_matches("VWAP(").trim_end_matches(')');
-                return (name.into(), format!("Volume-weighted average price, anchor: {anc}"));
-            }
-            _ => {}
-        }
-    }
-    (name.into(), pane.title.clone())
 }
 
 /// 触れている線を光らせる（太い半透明の線を重ねた上に、明るくした線）
@@ -1028,13 +1002,11 @@ fn paint_glow(p: &egui::Painter, l: &HotLine, i0: usize, i1: usize, ppb: f64, xp
     paint_line(p, &l.y, l.breaks, i0, i1, ppb, xpx, ypx, Color32::from_rgb(up(c.r()), up(c.g()), up(c.b())), l.width + 0.8, l.dash);
 }
 
-/// 触れている線の名前・値・説明。カーソルの右下（はみ出すなら反対側）に出す
-fn paint_tip(p: &egui::Painter, area: Rect, h: Pos2, color: Color32, title: String, val: Option<String>, desc: String) {
+/// 触れている線の名前と値。カーソルの右下（はみ出すなら反対側）に出す
+fn paint_tip(p: &egui::Painter, area: Rect, h: Pos2, color: Color32, title: String, val: Option<String>) {
     let g1 = p.layout_no_wrap(title, FontId::proportional(14.0), color);
     let g2 = p.layout_no_wrap(val.unwrap_or_default(), FontId::proportional(14.0), Color32::WHITE);
-    let g3 = p.layout_no_wrap(desc, FontId::proportional(11.5), TEXT);
-    let top_h = g1.size().y.max(g2.size().y);
-    let size = Vec2::new((g1.size().x + 10.0 + g2.size().x).max(g3.size().x) + 16.0, top_h + g3.size().y + 13.0);
+    let size = Vec2::new(g1.size().x + 10.0 + g2.size().x + 16.0, g1.size().y.max(g2.size().y) + 10.0);
     let x = if h.x + 14.0 + size.x > area.right() { h.x - 14.0 - size.x } else { h.x + 14.0 };
     let y = if h.y + 14.0 + size.y > area.bottom() { h.y - 14.0 - size.y } else { h.y + 14.0 };
     let r = Rect::from_min_size(Pos2::new(x.max(area.left()), y.max(area.top())), size);
@@ -1043,7 +1015,6 @@ fn paint_tip(p: &egui::Painter, area: Rect, h: Pos2, color: Color32, title: Stri
     let x2 = o.x + g1.size().x + 10.0;
     p.galley(o, g1, color);
     p.galley(Pos2::new(x2, o.y), g2, Color32::WHITE);
-    p.galley(Pos2::new(o.x, o.y + top_h + 3.0), g3, TEXT);
 }
 
 fn paint_line(p: &egui::Painter, y: &[f64], breaks: Option<&[bool]>, i0: usize, i1: usize, ppb: f64, xpx: &dyn Fn(f64) -> f32,

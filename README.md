@@ -96,7 +96,7 @@ Options: `-y` (no prompt), `--keep-config` (keep settings, drawings, watchlists 
 | Ctrl+Shift+S | Screenshot to `~/Pictures/KabuView/` |
 
 - **Crosshair:** the axes show the date (with weekday) and the value at the cursor. The legend shows the values of the bar under the cursor.
-- **Line hover:** touch a moving average, VWAP, Bollinger/Keltner band or any other line and it glows, with its name, value and a short description next to the cursor.
+- **Line hover:** touch a moving average, VWAP, Bollinger/Keltner band or any other line and it glows, with its name and value next to the cursor.
 - **Watermark:** the symbol and timeframe appear faintly behind the price pane. Toggle it in Indicators → Appearance.
 - Legends wrap onto more lines when they don't fit.
 
