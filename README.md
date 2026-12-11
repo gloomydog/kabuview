@@ -29,7 +29,7 @@ It covers the indicators used in US growth-stock trading (O'Neil / CAN SLIM, Min
 
 ## 1. Setup and launch
 
-Requirements: Linux x86_64 (glibc 2.28+), X11 or Wayland, OpenGL, and Python 3.11+.
+Requirements: Linux x86_64 (glibc 2.43+), X11 or Wayland, OpenGL, and Python 3.11+.
 
 ```bash
 sudo apt install python3-venv          
@@ -96,6 +96,7 @@ Options: `-y` (no prompt), `--keep-config` (keep settings, drawings, watchlists 
 | Ctrl+Shift+S | Screenshot to `~/Pictures/KabuView/` |
 
 - **Crosshair:** the axes show the date (with weekday) and the value at the cursor. The legend shows the values of the bar under the cursor.
+- **Line hover:** touch a moving average, VWAP, Bollinger/Keltner band or any other line and it glows, with its name, value and a short description next to the cursor.
 - **Watermark:** the symbol and timeframe appear faintly behind the price pane. Toggle it in Indicators → Appearance.
 - Legends wrap onto more lines when they don't fit.
 

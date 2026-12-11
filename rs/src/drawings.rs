@@ -271,7 +271,7 @@ pub fn paint(p: &egui::Painter, c: &Ctx, ds: &[Drawing], selected: Option<usize>
     }
 }
 
-fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+pub fn dist_seg(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;
     let l2 = ab.length_sq();
     if l2 < 1e-6 {
