@@ -41,6 +41,15 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 - `run.sh` starts the bundled prebuilt binary `bin/kabuview-rs`, which spawns the Python data server (`.venv/bin/python -m kabuview.server`) in the background. You don't need Rust installed.
 - To use a different Python: `KABUVIEW_PYTHON=/path/to/python ./run.sh`
 
+### Desktop icon
+
+```bash
+./install_desktop.sh              # add KabuView to the app menu and the desktop
+./install_desktop.sh --menu-only  # app menu only
+```
+
+No sudo needed. Run it again if you move this folder. `uninstall.sh` removes the icons.
+
 ### Uninstall
 
 ```bash

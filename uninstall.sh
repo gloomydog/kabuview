@@ -34,6 +34,14 @@ targets=(
   "$HOME/.cache/kabuview"            # 株価・決算・Breadth・銘柄一覧などのキャッシュ
   "$HOME/.cache/miniview"
 )
+# install_desktop.sh が作ったアイコンとランチャー
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+DESK="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
+targets+=(
+  "$DATA/applications/KabuView.desktop"
+  "$DATA/icons/hicolor/scalable/apps/kabuview.svg"
+  "${DESK:-$HOME/Desktop}/KabuView.desktop"
+)
 if [ "$KEEP_CONFIG" -eq 0 ]; then
   targets+=(
     "$HOME/.config/kabuview"         # 設定・描画・ウォッチリスト・NAAIM・テーマ
