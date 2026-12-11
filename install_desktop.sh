@@ -17,7 +17,8 @@ case "${1:-}" in
   *) echo "unknown option: $1 (see --help)" >&2; exit 2 ;;
 esac
 
-install -Dm644 "$APP_DIR/assets/kabuview.svg" "$DATA/icons/hicolor/scalable/apps/kabuview.svg"
+install -Dm644 "$APP_DIR/assets/kabuview.png" "$DATA/icons/hicolor/512x512/apps/kabuview.png"
+rm -f "$DATA/icons/hicolor/scalable/apps/kabuview.svg"   # 旧アイコン。残っているとこちらが優先される
 
 # ファイル名はウィンドウの app_id（KabuView）に合わせる。Wayland のタスクバーはこれでアイコンを探す
 entry="$DATA/applications/KabuView.desktop"

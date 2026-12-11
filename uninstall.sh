@@ -39,6 +39,7 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
 DESK="$(xdg-user-dir DESKTOP 2>/dev/null || true)"
 targets+=(
   "$DATA/applications/KabuView.desktop"
+  "$DATA/icons/hicolor/512x512/apps/kabuview.png"
   "$DATA/icons/hicolor/scalable/apps/kabuview.svg"
   "${DESK:-$HOME/Desktop}/KabuView.desktop"
 )
