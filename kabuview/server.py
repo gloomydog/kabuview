@@ -8,6 +8,7 @@
                                  "series":{"AD":..,"NET":..,"NH":..,"NL":..,"NFCI":..,"RS":..},
                                  "meta":{...}}}
   {"id":2,"cmd":"quotes","symbols":["SPY","QQQ"]}        → {"id":2,"ok":true,"data":{"SPY":[last,chg%],..}}
+  {"id":5,"cmd":"watch_table","symbols":["SPY","NVDA"]}   → {"SPY":{"last":..,"chg":..,"rv20":..,"mcap":..},..}（一覧表の列。watch.py）
   {"id":3,"cmd":"breadth","force":false}                   → すぐ ok。読み込み完了で {"event":"breadth_ready"}
   {"id":4,"cmd":"refresh"}                                 → メモリ上のキャッシュを捨てる
 通知: {"event":"status","msg":"..."}
@@ -125,6 +126,9 @@ class Server:
         self.latest: dict = {}              # チャートの枠 → 最新の要求 id
         self.fund_pending: set = set()
         self.fwd_pending: set = set()
+        self.vol_curve = None               # (日付, 出来高の時間帯別の割合)。ウォッチリストの RV 用
+        self.info_tried: dict = {}          # 銘柄 → 時価総額・業種を Yahoo に取りに行った時刻
+        self.sectors_tried = 0.0
         self.refreshing: set = set()        # 裏で最新化中の (銘柄, 足, 時間外)
         self.first_chart = threading.Event()  # 最初のチャートを返すまで Breadth の読み込みを待たせる
 
@@ -717,6 +721,67 @@ class Server:
         syms = [s.upper() for s in req.get("symbols", [])]
         q = D.synthetic_quotes(syms) if self.demo else D.fetch_quotes(syms)
         return {k: [float(a), float(b) if b == b else None] for k, (a, b) in q.items()}
+
+    def cmd_watch_table(self, req):
+        """ウォッチリストの一覧表。last / chg も返すので、表示中は quotes の代わりになる"""
+        from . import watch as W
+        syms = list(dict.fromkeys(s.upper() for s in req.get("symbols", [])))
+        if self.demo:
+            px = {s: D.synthetic_prices(s, "1D") for s in {*syms, *map(W.bench_for, syms)}}
+            info, session = W.demo_infos(syms), None
+        else:
+            px = W.download(syms)
+            if not px:
+                raise RuntimeError("watchlist prices could not be downloaded")
+            session = W.session_fraction(self._volume_curve())
+            info = self._watch_infos(syms)
+        out = {}
+        for s in syms:
+            r = {}
+            if s in px:
+                r = W.row(px[s], px.get(W.bench_for(s)) if s != W.bench_for(s) else None,
+                          session if W.is_us(s) else None)
+            i = info.get(s) or {}
+            out[s] = {**r, "mcap": i.get("mcap"), "cur": i.get("cur"), "industry": i.get("industry") or "",
+                      "nocap": s in info and not i.get("mcap")}      # 時価総額が無い銘柄は一覧表に出さない
+        return out
+
+    def _volume_curve(self):
+        """SPY の5分足から（1日1回）。取れなければ None = 経過時間に比例とみなす"""
+        from . import mcal, watch as W
+        day, done = mcal.current_session()
+        if done:
+            return None                     # 取引時間外は換算しない
+        if self.vol_curve is None or self.vol_curve[0] != day:
+            try:
+                self.vol_curve = (day, W.volume_curve(self.prices("SPY", "5m")))
+            except Exception:
+                return None
+        return self.vol_curve[1]
+
+    def _watch_infos(self, syms):
+        """時価総額・業種。NASDAQ の一覧に無い銘柄は裏で Yahoo から取り、揃ったら watch_info を通知"""
+        from . import groups as G, watch as W
+        now = time.time()
+        try:
+            sec, _ = G.load_sectors(max_age=86400 if now - self.sectors_tried > 3600 else float("inf"))
+            if "mcap" not in sec and now - self.sectors_tried > 3600:
+                sec, _ = G.load_sectors(force=True)
+        except Exception as e:
+            status(f"Market cap / industry: {e}")
+            sec = pd.DataFrame(columns=["sector", "industry", "mcap"])
+        if now - self.sectors_tried > 3600:
+            self.sectors_tried = now        # 失敗しても毎分は取りに行かない
+        info, missing = W.infos(syms, sec)
+        missing = [s for s in missing if now - self.info_tried.get(s, 0) > 3600]
+        if missing:
+            self.info_tried.update(dict.fromkeys(missing, now))
+
+            def job():
+                if W.fetch_infos(missing):
+                    send({"event": "watch_info"})
+            self.pool.submit(self._safe, job)
+        return info
 
     def cmd_breadth(self, req):
         mode = req.get("mode") or ("full" if req.get("force") else "auto")

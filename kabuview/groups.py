@@ -23,15 +23,15 @@ MIN_MEMBERS = 3
 PERIODS = [("1D", 1), ("1W", 5), ("1M", 21), ("3M", 63), ("6M", 126), ("YTD", None), ("1Y", 252)]
 
 
-def load_sectors(force: bool = False) -> tuple[pd.DataFrame, str]:
-    """index=銘柄（Yahoo 形式）, columns=sector, industry"""
-    if CACHE.exists() and not force and time.time() - CACHE.stat().st_mtime < 7 * 86400:
+def load_sectors(force: bool = False, max_age: float = 7 * 86400) -> tuple[pd.DataFrame, str]:
+    """index=銘柄（Yahoo 形式）, columns=sector, industry, mcap（時価総額。以前の版が保存したキャッシュには無い）"""
+    if CACHE.exists() and not force and time.time() - CACHE.stat().st_mtime < max_age:
         return pd.read_csv(CACHE, index_col=0, keep_default_na=False), "cached"
     try:
         r = requests.get(URL, headers=HEADERS, timeout=40)
         r.raise_for_status()
         rows = r.json()["data"]["rows"]
-        df = pd.DataFrame(rows)[["symbol", "sector", "industry"]]
+        df = pd.DataFrame(rows)[["symbol", "sector", "industry", "marketCap"]].rename(columns={"marketCap": "mcap"})
         df["symbol"] = df["symbol"].str.strip().str.replace("/", "-", regex=False).str.replace("^", "-P", regex=False)
         df = df[(df["sector"].str.len() > 0) & (df["industry"].str.len() > 0)].drop_duplicates("symbol").set_index("symbol")
         CACHE.parent.mkdir(parents=True, exist_ok=True)

@@ -290,6 +290,11 @@ pub fn watchlist(app: &mut App, ui: &mut egui::Ui) {
                 ui.close();
             }
         });
+        if ui.toggle_value(&mut app.s.watch_table, "Table").on_hover_text(
+            "Show relative volume, RS days, market cap, closing ranges and industry for each symbol").changed() {
+            app.last_quotes = Instant::now() - Duration::from_secs(3600);
+            app.save_settings();
+        }
     });
     if cur != cur_name(app) {
         if !app.wl.is_object() {
@@ -326,44 +331,46 @@ pub fn watchlist(app: &mut App, ui: &mut egui::Ui) {
     }
     let syms = current_list(&app.wl);
     let mut action: Option<(usize, &str)> = None;
-    let mut open = None;
+    let mut open: Option<String> = None;
     let active_sym = app.active_cfg().symbol.clone();
-    egui::ScrollArea::vertical().max_height(ui.available_height() - 60.0).show(ui, |ui| {
-        egui::Grid::new("wl").num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
-            ui.label(RichText::new("Symbol").color(MUTED).small());
-            ui.label(RichText::new("Last").color(MUTED).small());
-            ui.label(RichText::new("Chg%").color(MUTED).small());
-            ui.end_row();
-            for (k, sym) in syms.iter().enumerate() {
-                let r = ui.selectable_label(*sym == active_sym, RichText::new(sym).strong());
-                if r.clicked() {
-                    open = Some(sym.clone());
-                }
-                r.context_menu(|ui| {
-                    for (a, lab) in [("top", "Move to top"), ("up", "Move up"), ("down", "Move down"), ("bottom", "Move to bottom"), ("del", "Remove")] {
-                        if ui.button(lab).clicked() {
+    let mut nav = syms.clone();
+    if app.s.watch_table {
+        (open, action, nav) = watch_table(app, ui, &syms, &active_sym);
+    } else {
+        egui::ScrollArea::vertical().max_height(ui.available_height() - 60.0).show(ui, |ui| {
+            egui::Grid::new("wl").num_columns(3).spacing([10.0, 3.0]).show(ui, |ui| {
+                ui.label(RichText::new("Symbol").color(MUTED).small());
+                ui.label(RichText::new("Last").color(MUTED).small());
+                ui.label(RichText::new("Chg%").color(MUTED).small());
+                ui.end_row();
+                for (k, sym) in syms.iter().enumerate() {
+                    let r = ui.selectable_label(*sym == active_sym, RichText::new(sym).strong());
+                    if r.clicked() {
+                        open = Some(sym.clone());
+                    }
+                    r.context_menu(|ui| {
+                        if let Some(a) = row_menu(ui, true) {
                             action = Some((k, a));
-                            ui.close();
+                        }
+                    });
+                    match app.quotes.get(sym) {
+                        Some((last, chg)) => {
+                            let col = c(chg.unwrap_or(0.0) >= 0.0);
+                            ui.label(RichText::new(format!("{last:.2}")).color(col));
+                            ui.label(RichText::new(chg.map(|c| format!("{c:+.2}%")).unwrap_or("—".into())).color(col));
+                        }
+                        None => {
+                            ui.label("–");
+                            ui.label("");
                         }
                     }
-                });
-                match app.quotes.get(sym) {
-                    Some((last, chg)) => {
-                        let col = c(chg.unwrap_or(0.0) >= 0.0);
-                        ui.label(RichText::new(format!("{last:.2}")).color(col));
-                        ui.label(RichText::new(chg.map(|c| format!("{c:+.2}%")).unwrap_or("—".into())).color(col));
-                    }
-                    None => {
-                        ui.label("–");
-                        ui.label("");
-                    }
+                    ui.end_row();
                 }
-                ui.end_row();
-            }
+            });
         });
-    });
+    }
     if let Some(s) = open {
-        app.open_from(&s, syms.clone());
+        app.open_from(&s, nav);
     }
     if let Some((k, a)) = action {
         let mut l = syms.clone();
@@ -394,6 +401,186 @@ pub fn watchlist(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     ui.label(RichText::new("Click to open · right-click to move/remove").color(MUTED).small());
+}
+
+/// 行の右クリックメニュー。並べ替え中は順番の移動に意味が無いので Remove だけ
+fn row_menu(ui: &mut egui::Ui, movable: bool) -> Option<&'static str> {
+    let mut out = None;
+    for (a, lab) in [("top", "Move to top"), ("up", "Move up"), ("down", "Move down"), ("bottom", "Move to bottom"), ("del", "Remove")] {
+        if (movable || a == "del") && ui.button(lab).clicked() {
+            out = Some(a);
+            ui.close();
+        }
+    }
+    out
+}
+
+/// 一覧表の列: (見出し, キー, 幅, 説明)
+const WATCH_COLS: [(&str, &str, f32, &str); 12] = [
+    ("Symbol", "symbol", 64.0, "Click a header to sort: descending, ascending, then back to list order"),
+    ("Last", "last", 64.0, "Last price"),
+    ("Chg%", "chg", 60.0, "Change from the previous close"),
+    ("RV 20d", "rv20", 58.0, "Relative volume: today's volume ÷ average of the prior 20 days.\nDuring the US session it is projected to a full day. A dot marks 1.5 or more"),
+    ("RV 10d", "rv10", 58.0, "Relative volume against the prior 10 days"),
+    ("RS Days 20d", "rsd20", 80.0, "Days out of the last 20 that beat the index (SPY; Nikkei 225 for .T)"),
+    ("RS Days 5d", "rsd5", 74.0, "Days out of the last 5 that beat the index"),
+    ("Mkt Cap", "mcap", 74.0, "Market cap (net assets for ETFs)"),
+    ("DCR", "dcr", 58.0, "Daily closing range: where the price sits in today's range (0% = low, 100% = high)"),
+    ("WCR", "wcr", 58.0, "Weekly closing range: where the price sits in this week's range"),
+    ("Volume", "vol", 90.0, "Today's volume"),
+    ("Industry", "industry", 146.0, "Same industry as the open symbol is shown in blue"),
+];
+
+fn fmt_cap(v: f64, cur: &str) -> String {
+    let sign = match cur { "USD" => "$".to_string(), "JPY" => "¥".into(), "EUR" => "€".into(), "GBP" => "£".into(), x => format!("{x} ") };
+    let (d, u) = if v >= 1e12 { (1e12, "T") } else if v >= 1e9 { (1e9, "B") } else { (1e6, "M") };
+    let n = format!("{:.2}", v / d);
+    format!("{sign}{}{u}", n.trim_end_matches('0').trim_end_matches('.'))
+}
+
+fn fmt_int(v: f64) -> String {
+    let s = format!("{v:.0}");
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// ウォッチリストの一覧表。(開く銘柄, 右クリックの操作, 表示順の銘柄リスト) を返す
+fn watch_table(app: &mut App, ui: &mut egui::Ui, syms: &[String], active: &str) -> (Option<String>, Option<(usize, &'static str)>, Vec<String>) {
+    let (mut open, mut action) = (None, None);
+    let (sk, desc) = app.s.watch_sort.clone();
+    let rows = &app.watch_rows;
+    let val = |k: usize, c: &str| rows.get(&syms[k]).map(|r| &r[c]).unwrap_or(&Value::Null);
+    // 時価総額が無い銘柄（指数・為替など）は出さない。未取得・取得失敗なら出しておく
+    let mut order: Vec<usize> = (0..syms.len()).filter(|&k| !val(k, "nocap").as_bool().unwrap_or(false)).collect();
+    if !sk.is_empty() {
+        order.sort_by(|&a, &b| {
+            let (va, vb) = (val(a, &sk), val(b, &sk));
+            let o = match (va.as_f64(), vb.as_f64()) {
+                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                // 値の無い銘柄は向きによらず最後
+                (Some(_), None) => return std::cmp::Ordering::Less,
+                (None, Some(_)) => return std::cmp::Ordering::Greater,
+                _ if sk == "symbol" => syms[a].cmp(&syms[b]),
+                _ => {
+                    let (x, y) = (va.as_str().unwrap_or(""), vb.as_str().unwrap_or(""));
+                    if x.is_empty() != y.is_empty() {
+                        return x.is_empty().cmp(&y.is_empty());
+                    }
+                    x.cmp(y)
+                }
+            };
+            if desc { o.reverse() } else { o }
+        });
+    }
+    let industry = rows.get(active).and_then(|r| r["industry"].as_str()).unwrap_or("").to_string();
+    let min_w: f32 = WATCH_COLS.iter().map(|c| c.2).sum();
+    let font = egui::FontId::proportional(13.0);
+    let (row_h, pad) = (28.0, 8.0);
+    let line = Stroke::new(1.0, hex("#1e222d"));
+    let mut sort = None;
+    egui::ScrollArea::horizontal().id_salt("wlt_h").max_height(ui.available_height() - 78.0).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let w = ui.available_width().max(min_w);
+        // 余った幅は業種の列に回す
+        let col_w = |i: usize| WATCH_COLS[i].2 + if i == WATCH_COLS.len() - 1 { w - min_w } else { 0.0 };
+        let left = |key: &str| matches!(key, "symbol" | "industry");
+        ui.vertical(|ui| {
+            let (head, _) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::hover());
+            let mut x = head.left();
+            for (i, (name, key, _, tip)) in WATCH_COLS.iter().enumerate() {
+                let r = egui::Rect::from_min_size(Pos2::new(x, head.top()), Vec2::new(col_w(i), head.height()));
+                x = r.right();
+                let resp = ui.interact(r, ui.scope_id().with(("wlt_head", *key)), Sense::click()).on_hover_text(*tip);
+                let on = sk == *key;
+                let col = if on { PERF_POS } else if resp.hovered() { TEXT } else { MUTED };
+                let txt = format!("{name}{}", if on { if desc { " v" } else { " ^" } } else { "" });
+                let (pos, al) = if left(key) { (r.left_center() + Vec2::new(pad, 0.0), egui::Align2::LEFT_CENTER) }
+                                else { (r.right_center() - Vec2::new(pad, 0.0), egui::Align2::RIGHT_CENTER) };
+                ui.painter().text(pos, al, txt, egui::FontId::proportional(11.0), col);
+                if resp.clicked() {
+                    // 数値は大きい順、文字は A→Z から始め、逆順 → リスト順と回す
+                    let first = !left(key);
+                    sort = Some(if !on { (key.to_string(), first) } else if desc == first { (key.to_string(), !first) } else { (String::new(), true) });
+                }
+            }
+            ui.painter().hline(head.x_range(), head.bottom(), line);
+            egui::ScrollArea::vertical().id_salt("wlt_v").auto_shrink([false, true]).show_rows(ui, row_h, order.len(), |ui, range| {
+                for &k in &order[range] {
+                    let sym = &syms[k];
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, row_h), Sense::click());
+                    let p = ui.painter();
+                    if sym == active || resp.hovered() {
+                        p.rect_filled(rect, 0.0, hex(if sym == active { "#2a2e39" } else { "#1c2030" }));
+                    }
+                    p.hline(rect.x_range(), rect.bottom(), line);
+                    let mut x = rect.left();
+                    for (i, (_, key, _, _)) in WATCH_COLS.iter().enumerate() {
+                        let r = egui::Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(col_w(i), row_h));
+                        x = r.right();
+                        let v = val(k, key);
+                        if left(key) {
+                            let (t, col) = if *key == "symbol" { (sym.as_str(), TEXT) } else {
+                                let t = v.as_str().unwrap_or("");
+                                (t, if !t.is_empty() && t == industry { PERF_POS } else { TEXT })
+                            };
+                            let mut job = egui::text::LayoutJob::simple_singleline(t.to_string(), font.clone(), col);
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 2.0 * pad);
+                            let g = p.layout_job(job);
+                            p.galley(Pos2::new(r.left() + pad, r.center().y - g.size().y / 2.0), g, col);
+                            continue;
+                        }
+                        let at = r.right_center() - Vec2::new(pad, 0.0);
+                        let Some(n) = v.as_f64() else {
+                            p.text(at, egui::Align2::RIGHT_CENTER, "–", font.clone(), MUTED);
+                            continue;
+                        };
+                        let up = val(k, "chg").as_f64().unwrap_or(0.0) >= 0.0;
+                        let (t, col) = match *key {
+                            "last" => (format!("{n:.2}"), c(up)),
+                            "chg" => (format!("{n:+.2}%"), c(up)),
+                            "rv20" | "rv10" => (format!("{n:.2}"), TEXT),
+                            "mcap" => (fmt_cap(n, val(k, "cur").as_str().unwrap_or("USD")), TEXT),
+                            "dcr" | "wcr" => (format!("{n:.0}%"), if n >= 50.0 { PERF_POS } else { PERF_NEG }),
+                            _ => (fmt_int(n), TEXT),
+                        };
+                        p.text(at, egui::Align2::RIGHT_CENTER, t, font.clone(), col);
+                        if key.starts_with("rv") && n >= 1.5 {
+                            p.circle_filled(Pos2::new(r.right() - 3.0, r.center().y), 1.8, MUTED);
+                        }
+                        if matches!(*key, "dcr" | "wcr") {
+                            // 値幅の中の位置を縦棒の高さで
+                            let h = 2.0 + (row_h - 12.0) * (n / 100.0).clamp(0.0, 1.0) as f32;
+                            let b = Pos2::new(r.left() + pad, r.bottom() - 5.0);
+                            p.rect_filled(egui::Rect::from_min_max(b - Vec2::new(0.0, h), b + Vec2::new(4.0, 0.0)), 1.5, PERF_POS);
+                        }
+                    }
+                    if resp.clicked() {
+                        open = Some(sym.clone());
+                    }
+                    resp.context_menu(|ui| {
+                        if let Some(a) = row_menu(ui, sk.is_empty()) {
+                            action = Some((k, a));
+                        }
+                    });
+                }
+            });
+        });
+    });
+    if order.len() < syms.len() {
+        ui.label(RichText::new(format!("{} without a market cap not shown", syms.len() - order.len())).color(MUTED).small());
+    }
+    let nav = order.iter().map(|&k| syms[k].clone()).collect();
+    if let Some(s) = sort {
+        app.s.watch_sort = s;
+        app.save_settings();
+    }
+    (open, action, nav)
 }
 
 // ---------------------------------------------------------------- Market

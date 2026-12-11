@@ -164,6 +164,9 @@ pub struct Settings {
     pub bg: String,
     pub grid: String,
     pub watchlist_visible: bool,
+    /// ウォッチリストを一覧表（RV・RS Days・時価総額など）で表示するか、その並べ替え（列, 降順。空 = リスト順）
+    pub watch_table: bool,
+    pub watch_sort: (String, bool),
     pub right: String,
     pub crit: Crit,
     pub export_folder: String,
@@ -175,7 +178,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings { panels: vec![PanelCfg::default()], layout: "1".into(), active: 0, ext: false, sync: true, watermark: true,
-                   bg: "#131722".into(), grid: "#1c2030".into(), watchlist_visible: true, right: String::new(),
+                   bg: "#131722".into(), grid: "#1c2030".into(), watchlist_visible: true, watch_table: false,
+                   watch_sort: (String::new(), true), right: String::new(),
                    crit: Crit::default(), export_folder: String::new(), account: 100000.0, risk_pct: 1.0, draw_tf_only: false }
     }
 }
@@ -196,6 +200,7 @@ pub struct Panel {
 pub enum Req {
     Chart { panel: usize, keep: Option<(f64, f64)> },
     Quotes,
+    WatchTable,
     Market,
     Screen,
     Groups,
@@ -229,6 +234,8 @@ pub struct App {
     pub wl: Value,
     pub quotes: HashMap<String, (f64, Option<f64>)>,
     pub last_quotes: Instant,
+    /// 一覧表の行（銘柄 → 列の値）
+    pub watch_rows: HashMap<String, Value>,
     pub add_edit: String,
     pub rename_edit: Option<String>,
     // 描画（銘柄ごと、Python 版と共有）
@@ -299,7 +306,7 @@ impl App {
         let mut app = App {
             sym_edit: String::new(), s, bridge, panels: vec![], pending: HashMap::new(), status: "Starting data server…".into(),
             status_sticky: false, core: String::new(), focus_sym: false,
-            symbols: Arc::new(vec![]), sym_popup: false, sym_pick: None, wl, quotes: HashMap::new(),
+            symbols: Arc::new(vec![]), sym_popup: false, sym_pick: None, wl, quotes: HashMap::new(), watch_rows: HashMap::new(),
             last_quotes: Instant::now() - Duration::from_secs(3600), add_edit: String::new(), rename_edit: None, drawings_all,
             undo: HashMap::new(), redo: HashMap::new(), text_dialog: None, edit_dialog: None, market: Arc::new(Value::Null),
             last_market: Instant::now() - Duration::from_secs(3600), screen_rows: Arc::new(vec![]), screen_info: String::new(),
@@ -556,6 +563,7 @@ impl App {
                             }
                         }
                     }
+                    Some("watch_info") => self.last_quotes = Instant::now() - Duration::from_secs(3600),
                     Some("prices_updated") => {
                         self.reload_at = Some(Instant::now() + Duration::from_millis(300));
                     }
@@ -584,8 +592,9 @@ impl App {
             self.last_quotes = Instant::now();
             let syms = panels::current_list(&self.wl);
             if !syms.is_empty() {
-                let id = self.bridge.send(json!({"cmd": "quotes", "symbols": syms}));
-                self.pending.insert(id, Req::Quotes);
+                // 一覧表の応答には最新値・前日比も入っているので、どちらか片方だけ送る
+                let (cmd, r) = if self.s.watchlist_visible && self.s.watch_table { ("watch_table", Req::WatchTable) } else { ("quotes", Req::Quotes) };
+                self.send(json!({"cmd": cmd, "symbols": syms}), r);
             }
         }
         let wait = if self.market.get("pct_t").is_none() { 15 } else { 120 };
@@ -640,6 +649,18 @@ impl App {
                 if let Some(o) = data.as_object() {
                     for (k, v) in o {
                         self.quotes.insert(k.clone(), (v[0].as_f64().unwrap_or(f64::NAN), v[1].as_f64()));
+                    }
+                }
+            }
+            Req::WatchTable => {
+                if let Value::Object(o) = data {
+                    for (k, v) in o {
+                        if let Some(last) = v["last"].as_f64() {
+                            self.quotes.insert(k.clone(), (last, v["chg"].as_f64()));
+                        } else if self.watch_rows.contains_key(&k) {
+                            continue;          // 今回だけ取れなかった銘柄は前の値を残す
+                        }
+                        self.watch_rows.insert(k, v);
                     }
                 }
             }
@@ -947,7 +968,9 @@ impl eframe::App for App {
             });
         });
         if self.s.watchlist_visible {
-            egui::Panel::left("wl").default_size(215.0).show(ui, |ui| panels::watchlist(self, ui));
+            // 幅は通常表示と一覧表で別々に覚える
+            let (id, w) = if self.s.watch_table { ("wl_table", 900.0) } else { ("wl", 215.0) };
+            egui::Panel::left(id).default_size(w).show(ui, |ui| panels::watchlist(self, ui));
         }
         if !self.s.right.is_empty() {
             egui::Panel::right("right").default_size(430.0).show(ui, |ui| {

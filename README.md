@@ -454,6 +454,12 @@ Runs on the latest day of the breadth universe.
 - Click a symbol to open it. Right-click to move it up or down or remove it. Add symbols in the box at the bottom (comma-separated for several).
 - "…" lets you create, rename, delete and sort lists (A→Z or by daily change).
 - Last price and daily change refresh every 60 seconds.
+- **Table** (button at the top) widens the list into a table. Click a header to sort; a third click returns to list order. ↑↓ / Space follow the order shown.
+  - **RV 20d / 10d:** relative volume = today's volume ÷ the average of the prior 20 / 10 days. During the US session it is projected to a full day with SPY's usual intraday volume curve. A dot marks 1.5 or more. Other markets are not projected.
+  - **RS Days 20d / 5d:** how many of the last 20 / 5 days the stock beat SPY (Nikkei 225 for `.T`). "–" if it hasn't traded long enough.
+  - **Mkt Cap:** net assets for ETFs. Symbols that have no market cap (indices, currencies, …) are left out of the table but stay in the watchlist.
+  - **DCR / WCR:** daily / weekly closing range, i.e. where the price sits between the low (0%) and high (100%). Blue at 50% or more, pink below.
+  - **Industry:** shown in blue when it matches the open symbol's industry.
 
 ### Export (price data)
 - **Options:**
@@ -496,7 +502,7 @@ Runs on the latest day of the breadth universe.
 | Daily bars for the whole breadth universe | Symbol list from nasdaqtrader.com, prices from Yahoo | Fetched at most once per day: skipped at startup if already updated after the last US close (16:00 ET + 20 min; holidays and 13:00 early closes come from a built-in calendar). Incremental updates start 7 days before the last cached date. "Update now" forces it |
 | Earnings dates, surprises, next date | Yahoo Finance | Cached per symbol for 1 day |
 | EPS, revenue, past release dates | SEC EDGAR (companyfacts XBRL; 8-K Item 2.02 from submissions) | Same as above. SEC requires a User-Agent with a contact, so set an e-mail in the Breadth tab |
-| Industry / sector | NASDAQ stock screener | Cached 7 days |
+| Industry / sector, market cap | NASDAQ stock screener; Yahoo (`info`) for ETFs and foreign stocks in the watchlist table | Cached 7 days; the NASDAQ list is refreshed daily while the watchlist table is in use |
 | Index constituents | Wikipedia (S&P 500 / Nasdaq-100 / Dow 30), nasdaqtrader (all listings) | Cached 7 days |
 | NFCI | FRED (API if a key is set), else the Chicago Fed | Weekly |
 | NAAIM | Bundled history from 2006, then manual entry | — |
@@ -528,6 +534,7 @@ Runs on the latest day of the breadth universe.
 | `~/.cache/kabuview/pcr.csv` | Put/Call ratio history |
 | `~/.local/share/kabuview/forward/<symbol>.csv` | Saved forward EPS estimates (can't be re-downloaded, so this is kept outside the cache) |
 | `~/.cache/kabuview/etf_holdings.json` | ETF top holdings for Themes (7-day cache) |
+| `~/.cache/kabuview/watch_info.json` | Market cap and industry of ETFs and foreign stocks (watchlist table) |
 | `~/.cache/kabuview/sectors.csv`, `members_*.csv`, `sec_tickers.json`, `nfci.csv` | Industries, constituents, SEC ticker map, NFCI |
 | `~/Pictures/KabuView/` | Screenshots |
 
